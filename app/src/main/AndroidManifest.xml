@@ -34,5 +34,11 @@
             android:name=".ui.grid.GridActivity"
             android:exported="false"
             android:parentActivityName=".ui.folders.FoldersActivity" />
+        <!-- P4 查看器：半透明 + 全屏，下拉退出时能看到下面的网格页 -->
+        <activity
+            android:name=".ui.viewer.ViewerActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.grid.GridActivity"
+            android:theme="@style/Theme.FastGallery.Viewer" />
     </application>
 </manifest>

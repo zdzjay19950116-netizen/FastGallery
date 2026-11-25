@@ -3,4 +3,19 @@
     <style name="Theme.FastGallery" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!--
+      P4 查看器：半透明窗口 + 全屏，才能做到"下拉退出时看到下面的网格页"（§11.4 背景透明度渐变）。
+      windowIsFloating 必须显式 false，否则会变成对话框样式。
+    -->
+    <style name="Theme.FastGallery.Viewer" parent="Theme.FastGallery">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
 </resources>

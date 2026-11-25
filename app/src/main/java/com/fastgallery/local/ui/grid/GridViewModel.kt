@@ -58,6 +58,17 @@ class GridViewModel(
         loadNextPage(reset = true)
     }
 
+    /**
+     * 恢复滚动位置用（P4）：保证已加载条数能盖住 [position]。
+     * 只补页，不改既有翻页口径；Activity 在每次列表增长后会再调一次。
+     */
+    fun ensureLoadedUntil(position: Int) {
+        if (position < items.size) return
+        val current = _state.value
+        if (current.endReached || current.failed) return
+        loadNextPage(reset = false)
+    }
+
     private fun loadNextPage(reset: Boolean) {
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch {

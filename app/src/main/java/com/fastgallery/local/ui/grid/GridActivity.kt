@@ -17,6 +17,7 @@ import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.databinding.ActivityGridBinding
+import com.fastgallery.local.ui.viewer.ViewerActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -47,6 +48,13 @@ class GridActivity : AppCompatActivity() {
     private var totalCount = 0
     private var idleJob: kotlinx.coroutines.Job? = null
 
+    /** P4：从查看器返回 / 重建后要恢复到的位置（-1 表示不需要恢复） */
+    private var pendingScrollPosition = -1
+    private var pendingScrollOffset = 0
+
+    /** 打开过查看器：查看器会把缩略图 L1 清掉，回来时要重新绑一次可见项 */
+    private var reopenedFromViewer = false
+
     private lateinit var scrollListener: RecyclerView.OnScrollListener
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,6 +64,8 @@ class GridActivity : AppCompatActivity() {
 
         spanCount = spanPrefs.getInt(KEY_SPAN, DEFAULT_SPAN).coerceIn(GridTouchController.MIN_SPAN, GridTouchController.MAX_SPAN)
         totalCount = intent.getIntExtra(EXTRA_COUNT, 0)
+        pendingScrollPosition = savedInstanceState?.getInt(STATE_FIRST_POSITION, -1) ?: -1
+        pendingScrollOffset = savedInstanceState?.getInt(STATE_FIRST_OFFSET, 0) ?: 0
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(R.string.grid_title) }
 
         layoutManager = GridLayoutManager(this, spanCount)
@@ -141,6 +151,31 @@ class GridActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val first = layoutManager.findFirstVisibleItemPosition()
+        if (first != RecyclerView.NO_POSITION) {
+            val view = layoutManager.findViewByPosition(first)
+            outState.putInt(STATE_FIRST_POSITION, first)
+            outState.putInt(STATE_FIRST_OFFSET, view?.top ?: 0)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!reopenedFromViewer) return
+        reopenedFromViewer = false
+        // 查看器进场时清掉了缩略图 L1，这里从 L2 重新绑回来（毫秒级，位置不动）
+        binding.recycler.doOnLayout { rebindVisibleItems() }
+    }
+
+    private fun rebindVisibleItems() {
+        if (adapter.itemCount == 0) return
+        val range = visibleRange()
+        adapter.notifyRangeChanged(range.first, range.second)
+        adapter.prefetchAround(range.first, range.second, spanCount)
+    }
+
     override fun onDestroy() {
         idleJob?.cancel()
         binding.recycler.removeOnScrollListener(scrollListener)
@@ -156,6 +191,16 @@ class GridActivity : AppCompatActivity() {
         when {
             state.items.size < known -> adapter.submit(state.items, reset = true)
             state.items.size > known -> adapter.submit(state.items.subList(known, state.items.size), reset = false)
+        }
+
+        if (pendingScrollPosition >= 0) {
+            if (adapter.itemCount > pendingScrollPosition) {
+                // 恢复位置：不重载、不回顶（§11.5 返回保留滚动位置）
+                layoutManager.scrollToPositionWithOffset(pendingScrollPosition, pendingScrollOffset)
+                pendingScrollPosition = -1
+            } else {
+                viewModel.ensureLoadedUntil(pendingScrollPosition)
+            }
         }
 
         val hasData = adapter.itemCount > 0
@@ -195,10 +240,21 @@ class GridActivity : AppCompatActivity() {
         if (adapter.selectionMode) {
             adapter.toggle(position)
             syncSelectionUi()
-        } else {
-            // 查看器是 P4 的事，这里明确不做假功能
-            Lg.i("grid item tap position=$position（查看器在 P4）")
+            return
         }
+        if (adapter.itemOrNull(position) == null) return
+        // 数据源口径跟网格页一致：带"全部照片"标记和当前卷/目录，查看器自己再开一条同样的分页源
+        reopenedFromViewer = true
+        startActivity(
+            ViewerActivity.intent(
+                context = this,
+                volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
+                folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
+                allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
+                position = position,
+                total = if (totalCount > 0) totalCount else adapter.itemCount,
+            ),
+        )
     }
 
     private fun toggleSelectAll() {
@@ -255,6 +311,8 @@ class GridActivity : AppCompatActivity() {
         private const val PAGE_TRIGGER = 20
         private const val IDLE_RELOAD_MS = 150L
         private const val ITEM_GAP_DP = 1
+        private const val STATE_FIRST_POSITION = "state_first_position"
+        private const val STATE_FIRST_OFFSET = "state_first_offset"
 
         fun intent(
             context: Context,

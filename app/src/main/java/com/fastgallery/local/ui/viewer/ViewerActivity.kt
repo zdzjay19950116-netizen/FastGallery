@@ -1,0 +1,301 @@
+package com.fastgallery.local.ui.viewer
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
+import androidx.recyclerview.widget.RecyclerView
+import com.fastgallery.local.R
+import com.fastgallery.local.core.ServiceLocator
+import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.data.media.MediaItem
+import com.fastgallery.local.databinding.ActivityViewerBinding
+import com.fastgallery.local.image.AnimatedSource
+import com.fastgallery.local.image.ViewerImageLoader
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlin.math.max
+
+/**
+ * 大图查看器（§11.4 / §17.4）。
+ *
+ * 四件事：
+ * 1. 横向翻页：RecyclerView + [PagerSnapHelper]（不引入 ViewPager2，守 §12.1「中途不加库」）
+ * 2. 手势：见 [ZoomImageView]；放大后不翻页，未放大时纵向下拉交给 [DragDismissLayout] 退出
+ * 3. 预加载：翻页落定后取前后各 1 张（×1 尺寸），当前页按 ×2 解码
+ * 4. 动图：自动播放 + 工具栏"暂停/继续"，翻走即停（防内存增长）
+ *
+ * 内存：进来时先 `clearMemory()` 把网格缩略图 L1 让出来；返回网格由 `onResume` 从 L2 重新绑回。
+ */
+class ViewerActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityViewerBinding
+    private lateinit var adapter: ViewerAdapter
+    private lateinit var layoutManager: LinearLayoutManager
+    private lateinit var snapHelper: PagerSnapHelper
+    private lateinit var imageLoader: ViewerImageLoader
+    private lateinit var animatedSource: AnimatedSource
+
+    private val viewModel: ViewerViewModel by viewModels {
+        ViewerViewModel.factory(
+            repository = ServiceLocator.gridRepository,
+            volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
+            folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
+            allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
+        )
+    }
+
+    private var totalCount = 0
+    private var currentPosition = 0
+    private var pendingScroll = -1
+    private var barsVisible = true
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityViewerBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        overridePendingTransition(android.R.anim.fade_in, 0)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, binding.root).isAppearanceLightStatusBars = false
+
+        imageLoader = ViewerImageLoader(this)
+        animatedSource = AnimatedSource(this)
+        // 查看器吃大图内存，先让网格缩略图的 L1 退场；返回时 GridActivity.onResume 会重新绑回来
+        ServiceLocator.thumbnailLoader.clearMemory()
+
+        totalCount = intent.getIntExtra(EXTRA_TOTAL, 0)
+        currentPosition = savedInstanceState?.getInt(STATE_POSITION)
+            ?: intent.getIntExtra(EXTRA_POSITION, 0).coerceAtLeast(0)
+        pendingScroll = currentPosition
+
+        layoutManager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
+        binding.pager.layoutManager = layoutManager
+        binding.pager.itemAnimator = null
+        binding.pager.setHasFixedSize(true)
+        snapHelper = PagerSnapHelper()
+        snapHelper.attachToRecyclerView(binding.pager)
+
+        adapter = ViewerAdapter(
+            loader = imageLoader,
+            animated = animatedSource,
+            onSingleTap = { toggleBars() },
+            onZoomChanged = { zoomed -> if (zoomed) binding.pagerHost.resetState() },
+            onPageStateChanged = { refreshBars() },
+        )
+        binding.pager.adapter = adapter
+
+        binding.pager.addOnScrollListener(
+            object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    if (newState == RecyclerView.SCROLL_STATE_IDLE) settleCurrentPage()
+                }
+            },
+        )
+
+        // 只有"当前页没放大"才允许下拉退出（放大时纵向拖动是看下半张图）
+        binding.pagerHost.canDismiss = { currentHolder()?.isZoomed?.not() ?: true }
+        binding.pagerHost.onProgress = { progress -> applyDragProgress(progress) }
+        binding.pagerHost.onDismiss = { finishViewer() }
+
+        binding.back.setOnClickListener { finishViewer() }
+        binding.animButton.setOnClickListener { toggleAnimation() }
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = finishViewer()
+            },
+        )
+
+        applyInsets()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.state.collectLatest { state -> render(state) }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_POSITION, currentPosition)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        adapter.cancel()
+        Lg.i(imageLoader.statsLine())
+        imageLoader.clear()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ 渲染
+
+    private fun render(state: ViewerViewModel.UiState) {
+        val known = adapter.itemCount
+        when {
+            state.items.size < known -> adapter.submit(state.items, reset = true)
+            state.items.size > known -> adapter.submit(state.items.subList(known, state.items.size), reset = false)
+        }
+
+        if (pendingScroll >= 0) {
+            if (adapter.itemCount > pendingScroll) {
+                layoutManager.scrollToPositionWithOffset(pendingScroll, 0)
+                currentPosition = pendingScroll
+                pendingScroll = -1
+                binding.firstLoad.visibility = View.GONE
+                binding.pager.post { settleCurrentPage() }
+            } else {
+                // 从网格点进来时位置可能落在第 3 页之后，按需补页
+                viewModel.ensureLoaded(pendingScroll)
+            }
+        }
+
+        if (adapter.itemCount == 0 && state.loading) {
+            binding.firstLoad.visibility = View.VISIBLE
+        } else if (adapter.itemCount > 0) {
+            binding.firstLoad.visibility = View.GONE
+        }
+        refreshBars()
+    }
+
+    private fun settleCurrentPage() {
+        val snapView = snapHelper.findSnapView(layoutManager) ?: return
+        val position = binding.pager.getChildAdapterPosition(snapView)
+        if (position == RecyclerView.NO_POSITION) return
+
+        if (position != currentPosition) {
+            currentPosition = position
+            binding.pagerHost.resetState()
+        }
+        refreshBars()
+        preloadNeighbors()
+        // 看不见的页别再解码动图：多路动图是低端机卡顿的头号原因，也是内存涨的主因
+        adapter.pauseAnimationsExcept(binding.pager, position)
+        viewModel.ensureLoaded(position + 2)
+    }
+
+    private fun refreshBars() {
+        val item = adapter.item(currentPosition)
+        binding.title.text = item?.name ?: getString(R.string.viewer_title_fallback)
+        val total = if (totalCount > 0) max(totalCount, adapter.itemCount) else adapter.itemCount
+        binding.counter.text = getString(R.string.viewer_counter, currentPosition + 1, total.coerceAtLeast(1))
+
+        val holder = currentHolder()
+        if (holder?.isAnimated == true) {
+            binding.animButton.visibility = View.VISIBLE
+            binding.animButton.text = if (holder.isPlaying) {
+                getString(R.string.viewer_anim_pause)
+            } else {
+                getString(R.string.viewer_anim_play)
+            }
+        } else {
+            binding.animButton.visibility = View.GONE
+        }
+    }
+
+    private fun currentHolder(): ViewerAdapter.Holder? =
+        binding.pager.findViewHolderForAdapterPosition(currentPosition) as? ViewerAdapter.Holder
+
+    // ------------------------------------------------------------------ 交互
+
+    private fun preloadNeighbors() {
+        val neighbors = ArrayList<MediaItem>(2)
+        adapter.item(currentPosition - 1)?.let { neighbors.add(it) }
+        adapter.item(currentPosition + 1)?.let { neighbors.add(it) }
+        if (neighbors.isNotEmpty()) imageLoader.preload(neighbors, ViewerAdapter.NEIGHBOR_SCALE)
+        if (adapter.itemCount - 1 - currentPosition < 2) viewModel.ensureLoaded(currentPosition + 2)
+    }
+
+    private fun toggleBars() {
+        barsVisible = !barsVisible
+        val alpha = if (barsVisible) 1f else 0f
+        val topVisibility = if (barsVisible) View.VISIBLE else View.INVISIBLE
+        val bottomVisibility = if (barsVisible) View.VISIBLE else View.INVISIBLE
+        if (barsVisible) {
+            binding.topBar.visibility = View.VISIBLE
+            binding.bottomBar.visibility = View.VISIBLE
+        }
+        binding.topBar.animate().alpha(alpha).setDuration(BAR_ANIM_MS)
+            .withEndAction { binding.topBar.visibility = topVisibility }.start()
+        binding.bottomBar.animate().alpha(alpha).setDuration(BAR_ANIM_MS)
+            .withEndAction { binding.bottomBar.visibility = bottomVisibility }.start()
+    }
+
+    private fun toggleAnimation() {
+        currentHolder()?.toggleAnimation()
+        refreshBars()
+    }
+
+    private fun applyDragProgress(progress: Float) {
+        binding.scrim.alpha = 1f - DRAG_FADE * progress
+        binding.topBar.alpha = 1f - progress
+        binding.bottomBar.alpha = 1f - progress
+    }
+
+    private fun finishViewer() {
+        if (isFinishing) return
+        finish()
+        overridePendingTransition(0, android.R.anim.fade_out)
+    }
+
+    // ------------------------------------------------------------------ 工具
+
+    private fun applyInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.topBar) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.updatePadding(top = bars.top + dp(6))
+            insets
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(binding.bottomBar) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.updatePadding(bottom = bars.bottom)
+            insets
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val EXTRA_VOLUME_ID = "volume_id"
+        const val EXTRA_FOLDER_PATH = "folder_path"
+        const val EXTRA_ALL_PHOTOS = "all_photos"
+        const val EXTRA_POSITION = "position"
+        const val EXTRA_TOTAL = "total"
+        private const val STATE_POSITION = "state_position"
+        private const val BAR_ANIM_MS = 150L
+        private const val DRAG_FADE = 0.55f
+
+        fun intent(
+            context: Context,
+            volumeId: String,
+            folderPath: String,
+            allPhotos: Boolean,
+            position: Int,
+            total: Int,
+        ): Intent = Intent(context, ViewerActivity::class.java).apply {
+            putExtra(EXTRA_VOLUME_ID, volumeId)
+            putExtra(EXTRA_FOLDER_PATH, folderPath)
+            putExtra(EXTRA_ALL_PHOTOS, allPhotos)
+            putExtra(EXTRA_POSITION, position)
+            putExtra(EXTRA_TOTAL, total)
+        }
+    }
+}

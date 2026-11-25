@@ -28,4 +28,14 @@
     <string name="media_desc">缩略图</string>
     <string name="media_selected">已选中</string>
     <string name="all_files_manual_hint">没找到设置入口，请到「系统设置 → 应用 → 极速图库 → 权限」里手动开启「所有文件访问」</string>
+
+    <!-- P4 查看器 -->
+    <string name="viewer_back">返回</string>
+    <string name="viewer_image_desc">大图</string>
+    <string name="viewer_counter">%1$d / %2$d</string>
+    <string name="viewer_title_fallback">查看</string>
+    <string name="viewer_anim_pause">暂停</string>
+    <string name="viewer_anim_play">继续</string>
+    <string name="viewer_animated">动图</string>
+    <string name="viewer_decode_failed">该格式无法解码</string>
 </resources>

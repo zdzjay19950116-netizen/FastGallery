@@ -157,4 +157,60 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 1. P4 查看器：复用 `ThumbnailLoader` 做前后各 1 张预加载，顺手解决"返回网格不重载、位置不动"。
 2. 真机上补：卡上网格 + AVIF/HEIC + 拔卡（与 P2 欠账合并一次验完）。
 3. 全选口径与删除入口等 P6 一起定，不在 P4 预埋。
-。
+
+## P4 查看器 + 手势 + 动图 + 大图保护（2026-11-26）
+
+### 做了什么
+
+- 查看器（`ui/viewer/*`）
+  - `ViewerActivity`：半透明窗口 + 黑 scrim（下拉时露出网格）、RecyclerView + PagerSnapHelper 定页、工具栏淡入淡出、insets、`onSaveInstanceState` 存页；进页即清 L1 缩略图缓存让网格图退场
+  - `ZoomImageView`：自定义 Matrix 手势，双击 1x↔2.5x、双指 1–4x 以焦点为锚、放大后单指平移并夹边、未放大不抢横向手势、单击回调
+  - `DragDismissLayout`：只在「未放大 + 竖向为主（dy > |dx|*1.5）+ 超 touchSlop」接管，超屏高 25% 退出否则回弹，`onProgress` 驱动 scrim/工具栏淡出
+  - `ViewerAdapter` / `ViewerViewModel`：当前页 2.0×、相邻页 1.0× 预取
+- 解码与加载（`image/*`）
+  - `ViewerDecodePlan`：先按屏宽×scale 装框（不放大）再压 8MP 像素预算；>1 亿像素或单边 >8000 标 `guarded`；OOM 减半重试最多 3 次
+  - `IsoBmff.findImageSize`：`BitmapFactory` 读不出尺寸时解析 `meta/iprp/ipco/ispe`（AVIF/HEIC 兜底）
+  - `ViewerImageLoader`：关三层缓存、`allowHardware(false)`、`precision(INEXACT)`、48MB LRU 按 byteCount、同键 in-flight 合并
+  - `AnimatedSource`：按扩展名 + 文件头判定动图（GIF / WEBP `ANIM` / AVIF `avis` / PNG `acTL`→APNG），APNG 走 `APNGDrawable` + 自建 `StreamLoader`
+- 网格联动：`GridActivity` 存首个可见项 + offset、`reopenedFromViewer` 时只重绑可见项（L2 秒回、不重载不回顶）；`GridViewModel.ensureLoadedUntil`
+- 测试：JVM 9 例（解码计划、含 `ispe` 解析边界，累计 29 例全过）；仪器测试 3 例（`ViewerGestureTest`：双击 2.5x、双指 ≤4x、下拉退出），累计 4 例全过
+
+### 本轮修掉的坑（真机必踩）
+
+1. **双击完全没反应**：`animator?.cancel()` 排在手势检测器之后，把 `onDoubleTap` 刚启动的动画掐掉；`ACTION_UP` 的「未放大就复位」又把动画 cancel。改为手势前先 cancel、`ACTION_UP` 仅在没播动画时复位。
+2. **双指被翻页抢走**：对称捏合在 x 轴上是"横拖"，横向 RecyclerView 第一段 MOVE 就 intercept + CANCEL，`onScaleBegin` 等不到。改为 `ACTION_POINTER_DOWN` 立刻 `requestDisallowInterceptTouchEvent(true)`。
+3. **APNG 整页黑屏**：`java.io.IOException: mark/reset not supported`，APNG 逐帧回读的 content 流不支持 mark。改为 `getInputStream()` 整块读进 `ByteArrayInputStream`。
+
+### 与计划书的偏差（P4 定版，后续不再改）
+
+| 偏差 | 原因 |
+|---|---|
+| 翻页用 RecyclerView + PagerSnapHelper，不引 ViewPager2 | 守 §12.1「中途不加库」 |
+| 单击切工具栏，动图暂停挪到工具栏按钮 | §17.4 与 §11.4 冲突，取前者 |
+| 工具栏只有返回 / 文件名 / 页码 | 分享、详情不做，删除归 P6，不预埋按钮 |
+| §7.3「原图查看」不做 | 永远看 8MP 预算内的降采样版 |
+
+### 没做什么 / 遗留
+
+- **GIF 没在查看器实拍验证**：`Pictures/P4Test` 里没放 GIF 样图，只有 P1 FormatLab 的验证记录；补一张 GIF 重跑即可。
+- **真机 / SD 卡 / 拔卡仍未验**：与 P2/P3 欠账合并，P7 前补（EXIF 方向、只读卡、拔卡取消）。
+- **手感/性能不能在模拟器上定论**：swiftshader + debug 下 9000×9000 降采样 527ms，真机数据留 P7。
+- **测试跑法**：`connectedAndroidTest` 会卸载重装、清掉 `READ_MEDIA_*`，导致查看器读到 0 张（本轮踩过一次，测试被 Assume 跳过）。改用 `installDebug installDebugAndroidTest` + `pm grant` + `am instrument` 手动跑。
+
+### 运行验证结果（M4 达成）
+
+- 大图：9000×9000 → 2160×2160，`guarded=true`，无 OOM
+- 翻页：1/6 → 2/6 → 3/6 → 2/6，页码/文件名同步；翻 100 页到 101/15750 无白屏
+- 动图：动图 AVIF（FRAME 02→20/24）、动图 WebP（14/24）、APNG（09/24）均自动播放；「暂停」冻结、「继续」恢复
+- 双击 2.5x、双指 1→1.68（上限 4x）、下拉退出（Activity DESTROYED）均通过仪器测试
+- PSS：翻 100 页 133.4 → 135.7MB；动图连看 20 次 149.6 → 176.8 → 175.7MB（平台期）
+- 返回网格：滚动位置与偏移完全一致，缩略图立即显示（前后截图差异 0.2%）
+- logcat 无 FATAL / OOM / ANR
+
+明细见 `docs/P4-查看器报告.md`，截图 `docs/screen/p4-api36-*.png`。
+
+### 下一步
+
+1. P5 按计划书推进（原图查看是否要做、动图角标是否进网格等口径到时再定，不在 P4 预埋）。
+2. 补一张 GIF 到 `Pictures/P4Test`，重跑查看器动图路径。
+3. 真机一次补齐：卡上网格 + AVIF/HEIC + 拔卡 + 查看器手感（P7 前）。
