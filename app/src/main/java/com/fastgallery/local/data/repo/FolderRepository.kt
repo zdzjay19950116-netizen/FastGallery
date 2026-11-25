@@ -1,0 +1,412 @@
+package com.fastgallery.local.data.repo
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Process as AndroidProcess
+import android.os.SystemClock
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
+import android.provider.MediaStore
+import androidx.core.content.ContextCompat
+import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.permission.PermissionGate
+import com.fastgallery.local.data.db.FolderIndexEntity
+import com.fastgallery.local.data.db.GalleryDatabase
+import com.fastgallery.local.data.db.VolumeEntity
+import com.fastgallery.local.data.db.coverRefList
+import com.fastgallery.local.data.media.DirectScanner
+import com.fastgallery.local.data.media.MediaEntry
+import com.fastgallery.local.data.media.MediaStoreSource
+import com.fastgallery.local.data.media.VolumeEnumerator
+import com.fastgallery.local.data.media.VolumeInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import java.util.Collections
+
+/**
+ * 文件夹页唯一的数据源（§5.3 的刷新流程）：
+ *
+ * 1. 冷启动先读 Room 缓存渲染（不等 MediaStore）
+ * 2. 同时在后台做全量聚合，只 diff 变化项写库
+ * 3. ContentObserver 300ms 防抖，只重扫内置卷
+ * 4. onResume 轻量校验：卷集合变了、或距上次刷新超过 5 分钟才真扫
+ * 5. 拔卡：取消该卷扫描、删该卷缓存行、清封面缓存键
+ *
+ * P2 不碰缩略图管线（P3），也不做删除/视频（P5/P6）。
+ */
+class FolderRepository(
+    private val context: Context,
+    private val db: GalleryDatabase,
+    private val volumeEnumerator: VolumeEnumerator,
+    private val mediaStoreSource: MediaStoreSource,
+    private val directScanner: DirectScanner,
+    private val onVolumeKeysEvicted: () -> Unit = {},
+) {
+
+    private data class Snapshot(
+        val groups: List<VolumeGroup>,
+        val totalImages: Int,
+        val allCoverRefs: List<String>,
+    )
+
+    private val _state = MutableStateFlow(FoldersUiState())
+    val state: StateFlow<FoldersUiState> = _state.asStateFlow()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val refreshMutex = Mutex()
+
+    /** 已经拔掉的卷。扫描循环每轮检查一次，拔卡时立刻停手，避免 IOException 风暴 */
+    private val cancelledVolumes: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    private var debounceJob: Job? = null
+    private var lastRefreshAt = 0L
+    private var observerRegistered = false
+    private var receiverRegistered = false
+
+    // ------------------------------------------------------------------ 生命周期
+
+    fun start() {
+        registerObserver()
+        registerVolumeReceiver()
+    }
+
+    fun stop() {
+        if (observerRegistered) {
+            runCatching { context.contentResolver.unregisterContentObserver(mediaObserver) }
+            observerRegistered = false
+        }
+        if (receiverRegistered) {
+            runCatching { context.unregisterReceiver(volumeReceiver) }
+            receiverRegistered = false
+        }
+        debounceJob?.cancel()
+    }
+
+    /** 冷启动：缓存先上屏，再后台全量。Activity/ViewModel 初始化时调用一次 */
+    fun bootstrap() {
+        scope.launch {
+            val volumes = withContext(Dispatchers.IO) {
+                runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+            }
+            val cacheStart = SystemClock.elapsedRealtime()
+            val snapshot = withContext(Dispatchers.IO) { readSnapshot(volumes.map { it.id }.toSet()) }
+            val cacheReadMs = SystemClock.elapsedRealtime() - cacheStart
+            publish(snapshot, fromCache = true)
+            Lg.i(
+                "P2Perf cacheFirstScreen ms=${sinceProcessStart()} cacheReadMs=$cacheReadMs " +
+                    "folders=${snapshot.groups.sumOf { it.folders.size }} images=${snapshot.totalImages}",
+            )
+            refreshAll()
+        }
+    }
+
+    fun refresh() {
+        scope.launch { refreshAll() }
+    }
+
+    /** 每次 onResume：卷集合变了 / 超过 5 分钟没扫 → 全量；否则什么都不做 */
+    fun onResumeCheck() {
+        scope.launch {
+            val mountedNow = withContext(Dispatchers.IO) {
+                runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+            }.map { it.id }.toSet()
+            val known = _state.value.groups.map { it.volume.volumeId }.toSet()
+            val volumeSetChanged = mountedNow != known
+            val stale = System.currentTimeMillis() - lastRefreshAt > LIGHT_CHECK_INTERVAL_MS
+            if (volumeSetChanged || stale) {
+                Lg.i("P2Perf onResume refresh changed=$volumeSetChanged stale=$stale")
+                refreshAll()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 全量刷新
+
+    private suspend fun refreshAll() {
+        if (!refreshMutex.tryLock()) {
+            Lg.i("refresh skipped: another refresh is running")
+            return
+        }
+        try {
+            val volumes = withContext(Dispatchers.IO) {
+                runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+            }
+            val mountedIds = volumes.map { it.id }.toSet()
+
+            withContext(Dispatchers.IO) {
+                if (mountedIds.isNotEmpty()) {
+                    // 卷已经不在了：卷表与目录表同步清掉，UI 不再回显
+                    db.volumeDao().deleteNotIn(mountedIds.toList())
+                    db.folderIndexDao().deleteVolumesNotIn(mountedIds.toList())
+                }
+                val now = System.currentTimeMillis()
+                db.volumeDao().upsert(volumes.map { it.toEntity(now) })
+            }
+
+            volumes.forEach { refreshVolumeInternal(it) }
+
+            lastRefreshAt = System.currentTimeMillis()
+            val snapshot = withContext(Dispatchers.IO) { readSnapshot(mountedIds) }
+            publish(snapshot, fromCache = false)
+            Lg.i(
+                "P2Perf refreshDone ms=${sinceProcessStart()} volumes=${volumes.size} " +
+                    "folders=${snapshot.groups.sumOf { it.folders.size }} images=${snapshot.totalImages}",
+            )
+        } catch (t: Throwable) {
+            Lg.e("refreshAll failed", t)
+        } finally {
+            refreshMutex.unlock()
+        }
+    }
+
+    private suspend fun refreshVolumeInternal(volume: VolumeInfo) {
+        val started = SystemClock.elapsedRealtime()
+        val entries = withContext(Dispatchers.IO) { scanVolume(volume) }
+        val folders = FolderAggregator.aggregate(entries)
+        withContext(Dispatchers.IO) { persistFolders(volume, folders) }
+        Lg.i(
+            "P2Perf volume=${volume.id} images=${entries.size} folders=${folders.size} " +
+                "ms=${SystemClock.elapsedRealtime() - started}",
+        )
+    }
+
+    private fun scanVolume(volume: VolumeInfo): List<MediaEntry> = try {
+        if (volume.isRemovable) {
+            if (!PermissionGate.hasAllFilesAccess()) {
+                // 没有全盘权限时卡内文件读不到，UI 顶部会提示去开启（§5.5 的降级说明）
+                Lg.i("skip removable volume ${volume.id}: no all-files access")
+                emptyList()
+            } else {
+                directScanner.scan(volume) { volume.id in cancelledVolumes }
+            }
+        } else {
+            mediaStoreSource.queryImages(volume)
+        }
+    } catch (t: Throwable) {
+        Lg.e("scan volume ${volume.id} failed", t)
+        emptyList()
+    }
+
+    private suspend fun persistFolders(volume: VolumeInfo, folders: List<FolderAggregator.FolderAgg>) {
+        val dao = db.folderIndexDao()
+        val existing = dao.byVolume(volume.id).associateBy { it.path }
+        val now = System.currentTimeMillis()
+        val entities = folders.map { agg ->
+            FolderIndexEntity(
+                volumeId = volume.id,
+                path = agg.path,
+                displayName = FolderAggregator.displayNameFor(agg.path),
+                imageCount = agg.imageCount,
+                videoCount = 0, // P5 再填
+                coverRefs = agg.coverRefs.joinToString("\n"),
+                latestModified = agg.latestModified,
+                scannedAt = now,
+            )
+        }
+        val changed = entities.filter { entity ->
+            val old = existing[entity.path]
+            old == null || old.imageCount != entity.imageCount ||
+                old.latestModified != entity.latestModified || old.coverRefs != entity.coverRefs
+        }
+        if (changed.isNotEmpty()) dao.upsert(changed)
+        val gone = existing.keys - entities.map { it.path }.toSet()
+        if (gone.isNotEmpty()) dao.deletePaths(volume.id, gone.toList())
+        if (changed.isNotEmpty() || gone.isNotEmpty()) {
+            Lg.i("diff volume=${volume.id} upsert=${changed.size} delete=${gone.size}")
+        }
+    }
+
+    // ------------------------------------------------------------------ 读缓存
+
+    private suspend fun readSnapshot(mountedIds: Set<String>): Snapshot {
+        val volumes = db.volumeDao().all()
+        val rows = db.folderIndexDao().all()
+        return buildSnapshot(volumes, rows, mountedIds)
+    }
+
+    private fun buildSnapshot(
+        volumes: List<VolumeEntity>,
+        rows: List<FolderIndexEntity>,
+        mountedIds: Set<String>,
+    ): Snapshot {
+        val groups = volumes
+            .filter { it.volumeId in mountedIds }
+            .sortedWith(compareBy({ if (it.isRemovable) 1 else 0 }, { it.volumeId }))
+            .mapNotNull { volume ->
+                val folders = rows
+                    .filter { it.volumeId == volume.volumeId }
+                    .sortedWith(compareByDescending<FolderIndexEntity> { it.latestModified }.thenBy { it.path })
+                if (folders.isEmpty()) null else VolumeGroup(volume, folders)
+            }
+        val totalImages = groups.sumOf { group -> group.folders.sumOf { it.imageCount } }
+        val allCoverRefs = groups
+            .flatMap { it.folders }
+            .sortedByDescending { it.latestModified }
+            .flatMap { it.coverRefList() }
+            .take(FolderAggregator.COVER_COUNT)
+        return Snapshot(groups, totalImages, allCoverRefs)
+    }
+
+    private fun publish(snapshot: Snapshot, fromCache: Boolean) {
+        _state.value = FoldersUiState(
+            groups = snapshot.groups,
+            totalImages = snapshot.totalImages,
+            allCoverRefs = snapshot.allCoverRefs,
+            loading = false,
+            fromCache = fromCache,
+            needsReadPermission = !PermissionGate.hasReadPermission(context),
+            needsAllFilesAccess = !PermissionGate.hasAllFilesAccess(),
+            lastRefreshAt = lastRefreshAt,
+        )
+    }
+
+    // ------------------------------------------------------------------ 变更监听
+
+    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            scheduleDebouncedRefresh()
+        }
+    }
+
+    private fun registerObserver() {
+        if (observerRegistered) return
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                mediaObserver,
+            )
+            observerRegistered = true
+            Lg.i("ContentObserver registered")
+        }.onFailure { Lg.e("register observer failed", it) }
+    }
+
+    /** 拍照/微信存图等变更 300ms 防抖后只重扫内置卷（卡上的变化靠 onResume / 插卡触发） */
+    private fun scheduleDebouncedRefresh() {
+        if (debounceJob?.isActive == true) debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(DEBOUNCE_MS)
+            if (!refreshMutex.tryLock()) return@launch
+            try {
+                val volumes = withContext(Dispatchers.IO) {
+                    runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+                }.filter { !it.isRemovable }
+                volumes.forEach { refreshVolumeInternal(it) }
+                lastRefreshAt = System.currentTimeMillis()
+                val mounted = withContext(Dispatchers.IO) {
+                    runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+                }.map { it.id }.toSet()
+                publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = false)
+                Lg.i("P2Perf debouncedRefresh done ms=${sinceProcessStart()}")
+            } catch (t: Throwable) {
+                Lg.e("debounced refresh failed", t)
+            } finally {
+                refreshMutex.unlock()
+            }
+        }
+    }
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(receiverContext: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val volumeId = volumeIdFrom(intent)
+            Lg.i("volume broadcast action=$action volume=$volumeId")
+            when (action) {
+                Intent.ACTION_MEDIA_MOUNTED -> {
+                    if (volumeId != null) cancelledVolumes.remove(volumeId)
+                    scope.launch {
+                        delay(MOUNT_SETTLE_MS)
+                        refreshAll()
+                    }
+                }
+                Intent.ACTION_MEDIA_UNMOUNTED,
+                Intent.ACTION_MEDIA_EJECT,
+                Intent.ACTION_MEDIA_REMOVED,
+                -> if (volumeId != null && volumeId != VolumeInfo.PRIMARY_ID) onVolumeUnmounted(volumeId)
+            }
+        }
+    }
+
+    private fun registerVolumeReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addDataScheme("file")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, volumeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+            Lg.i("volume receiver registered")
+        }.onFailure { Lg.e("register volume receiver failed", it) }
+    }
+
+    /** "/storage/1234-ABCD" → "1234-ABCD"；拿不到就用 intent 里附带的 StorageVolume */
+    private fun volumeIdFrom(intent: Intent): String? {
+        val path = intent.data?.path
+        if (!path.isNullOrBlank()) {
+            val last = path.trimEnd('/').substringAfterLast('/')
+            if (last.isNotBlank()) return last.uppercase()
+        }
+        return runCatching {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<StorageVolume>(EXTRA_STORAGE_VOLUME)?.uuid?.uppercase()
+        }.getOrNull()
+    }
+
+    private fun onVolumeUnmounted(volumeId: String) {
+        cancelledVolumes.add(volumeId)
+        onVolumeKeysEvicted()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                db.folderIndexDao().deleteVolume(volumeId)
+                db.volumeDao().delete(volumeId)
+            }
+            val mounted = withContext(Dispatchers.IO) {
+                runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+            }.map { it.id }.toSet()
+            publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = false)
+            Lg.i("volume unmounted $volumeId: rows deleted, cover cache cleared")
+        }
+    }
+
+    // ------------------------------------------------------------------ 工具
+
+    private fun VolumeInfo.toEntity(lastScanAt: Long): VolumeEntity = VolumeEntity(
+        volumeId = id,
+        mediaStoreName = mediaStoreName,
+        description = description,
+        rootPath = rootPath,
+        isRemovable = isRemovable,
+        lastScanAt = lastScanAt,
+    )
+
+    private fun sinceProcessStart(): Long =
+        SystemClock.elapsedRealtime() - AndroidProcess.getStartElapsedRealtime()
+
+    companion object {
+        private const val DEBOUNCE_MS = 300L
+        private const val MOUNT_SETTLE_MS = 500L
+        private const val LIGHT_CHECK_INTERVAL_MS = 5 * 60 * 1000L
+
+        /** ACTION_MEDIA_MOUNTED 附带的 StorageVolume 是隐藏常量，只能写字面量 */
+        private const val EXTRA_STORAGE_VOLUME = "android.os.storage.extra.STORAGE_VOLUME"
+    }
+}

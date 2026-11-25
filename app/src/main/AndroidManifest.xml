@@ -17,5 +17,17 @@
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.FastGallery" />
+        android:theme="@style/Theme.FastGallery">
+
+        <!-- P2 首屏：文件夹页 -->
+        <activity
+            android:name=".ui.folders.FoldersActivity"
+            android:exported="true"
+            android:label="@string/folders_title">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>

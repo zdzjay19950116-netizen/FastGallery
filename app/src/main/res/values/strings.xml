@@ -1,4 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">极速图库</string>
+    <string name="folders_title">极速图库</string>
+    <string name="all_photos">全部照片</string>
+    <string name="folder_root">根目录</string>
+    <string name="folder_count">%1$d 张</string>
+    <string name="volume_internal">内部存储</string>
+    <string name="volume_removable">SD 卡 · %1$s</string>
+    <string name="volume_header">%1$s · %2$d 张</string>
+    <string name="cover_desc">文件夹封面</string>
+    <string name="empty_title">还没有找到图片</string>
+    <string name="empty_no_permission">授予读取权限后，就能看到本机的照片文件夹。</string>
+    <string name="empty_no_images">存储里没有带图片的文件夹，可以重新扫描一次。</string>
+    <string name="action_grant_read">授权读取照片</string>
+    <string name="action_rescan">重新扫描</string>
+    <string name="banner_all_files">开启「所有文件访问」后，才能读取 SD 卡 / U 盘里的图片</string>
+    <string name="banner_action">去开启</string>
+    <string name="grid_pending">网格页在 P3 阶段实现</string>
+    <string name="all_files_manual_hint">没找到设置入口，请到「系统设置 → 应用 → 极速图库 → 权限」里手动开启「所有文件访问」</string>
 </resources>

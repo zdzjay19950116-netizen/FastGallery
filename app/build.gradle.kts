@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -13,8 +14,8 @@ android {
         applicationId = "com.fastgallery.local"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-p1"
+        versionCode = 2
+        versionName = "0.2.0-p2"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -36,6 +37,11 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+
+    testOptions {
+        // Lg 走 android.util.Log，纯 JVM 单测里让它变成空实现
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -53,10 +59,17 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.google.material)
 
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+
     implementation(libs.coil.core)
     implementation(libs.coil.gif)
     implementation(libs.avif.coder.coil)
     implementation(libs.apng4android.apng)
     implementation(libs.apng4android.awebp)
     implementation(libs.apng4android.gif)
+
+    testImplementation(libs.junit)
 }

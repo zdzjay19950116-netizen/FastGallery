@@ -59,3 +59,48 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 1. 进 P2 前，先用真机把 `app-debug.apk` 装一次，确认 FormatLab 6 个样本同样全 ✅。
 2. P0 的《行为规格表》Q1–Q14 仍是空的——只影响 UI 细节，P2 数据层不受影响，但 **P3 做网格前必须填完**。
 3. P2 开工时新开会话，带上本文件 + `docs/P1-格式验证报告.md` + 仓库路径 + §17.2 任务卡。
+
+---
+
+## P2 卷枚举 + MediaStore 索引 + SD 直扫 + Room 缓存 + 文件夹页（2026-11-26）
+
+### 做了什么
+
+- 数据层
+  - `data/media/VolumeEnumerator`：`StorageManager` 枚举卷，uuid 做稳定 key（内置卷固定 `primary`），只保留已挂载且目录存在的卷，内置卷排最前
+  - `data/media/MediaStoreSource`：逐卷查 Images（`RELATIVE_PATH` 分组，不用 BUCKET_ID），排序 `DATE_MODIFIED DESC`；**0 字节行过滤**（模拟器上实测系统会把 `zero.jpg` 入库）
+  - `data/media/DirectScanner`：可移动卷递归直扫，跳过 `.nomedia`/隐藏目录/`Android/data`/`Android/obb`/0 字节；扩展名初筛 + 魔数复核；深度上限 12；不跟随符号链接
+  - `image/FormatSniffer`：JPEG/PNG/GIF/WEBP/BMP/AVIF/HEIC 魔数判定（含 `ftypavis` 动图 AVIF、`ftypheic`）
+  - Room v1：`folder_index`（主键 `volumeId+path`，含 `coverRefs`/`videoCount` 预留）+ `volumes`
+  - `data/repo/FolderRepository`：冷启动先读缓存渲染 → 后台全量 → 只 diff 变化项写库；ContentObserver 300ms 防抖只重扫内置卷；`onResume` 轻量校验（卷集合变了或 >5 分钟才扫）；插拔卡广播（卸载即取消扫描、删该卷两表行、清封面缓存）
+  - `data/repo/FolderAggregator`：纯函数聚合（分组/计数/最新 4 张封面/最新时间倒序）
+- UI
+  - `ui/folders/*`：2 列（≥600dp 自动 3 列）、四宫格拼贴封面、"全部照片"整行卡片、按卷分组标题、名称 + 张数、空态/权限引导、全盘权限说明条
+  - `image/CoverLoader`：只做内存 LRU 拼贴（**不是** P3 的三级缓存）；内置卷 `loadThumbnail`，卡上文件降采样解码
+  - 性能打点 `P2Perf`：`cacheFirstScreen` / `cacheReadMs` / `firstFrameDrawn` / 每卷耗时 / diff 条数
+- 工程
+  - 新增 KSP `2.2.21-2.0.5` + Room `2.7.2` + coroutines `1.10.2` + junit `4.13.2`（P1 定版条目没动）
+  - `FoldersActivity` 注册为 LAUNCHER；**仍未申请 INTERNET**（aapt 已核对）
+  - 13 个 JVM 单测（聚合 6 / 魔数 4 / 直扫 3）全过
+
+### 没做什么 / 遗留
+
+- **真机 SD / TF / OTG 插拔没验证**：模拟器只有一个内置卷，直扫与广播只有 JVM 单测覆盖。这条验收（插卡 3 秒出目录、拔卡不崩）留给真机，P7 前必须补。
+- 视频聚合没做（P5）：`videoCount` 恒为 0，只有视频的目录因此天然不显示。
+- 网格页、缩略图三级缓存、删除、查看器、设置页一律没碰（P3 之后）；`media_index` 表也没建。
+- 排序 / 隐藏文件夹（F7）没做，首屏顺序固定"最新修改倒序"。
+- **性能欠账：1 万张缓存命中首屏 434–484ms，未进 400ms 红线**（debug 包 + swiftshader 模拟器；缓存读取本身只有 32–43ms，吞吐大头是进程启动）。P7 用 release + 真机复测，仍超标就按顺序做：① 缓存渲染前不枚举卷 ② Room 预热挪到 Application 后台 ③ 封面加载推迟到首帧后。
+
+### 运行验证结果（M2 功能达成，性能部分达标）
+
+- 31 张样本树（含空目录 / 只有视频 / `.hidden` / `.nomedia` / 0 字节干扰项）：只出现 4 个有图文件夹，计数 12/5/8/6，全部照片 31
+- 增量：加 1 张 → `upsert=1`、总数 32；删掉整个 Screenshots → `delete=1`、目录消失；回前台无刷新（轻量校验生效）
+- 1 万张 / 103 文件夹：MediaStore 聚合 265ms；后台全量写库 1.0s；缓存读 32–43ms；首屏 434–484ms；PSS 83MB
+
+明细见 `docs/P2-索引与文件夹页报告.md`，截图 `docs/screen/p2-api36-folders.png`。
+
+### 下一步
+
+1. P3 前把 P0《行为规格表》Q1–Q14 填完（网格列数/长按菜单/删除确认都靠它）。
+2. P3 只做缩略图三级缓存 + 网格页 + 多选，不要顺手改文件夹页。
+3. 真机上补一次：插卡/拔卡 + 卡上 AVIF/HEIC 能否显示（P2 直扫 + P3 解码一起验）。

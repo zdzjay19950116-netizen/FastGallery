@@ -4,6 +4,7 @@ import android.app.Application
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.image.FastImageLoader
 
 /**
@@ -15,6 +16,7 @@ class FastGalleryApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ServiceLocator.init(this)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = FastImageLoader.create(context)
