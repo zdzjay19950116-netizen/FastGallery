@@ -1,0 +1,34 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.2.21"
+coil = "3.4.0"
+avifCoder = "2.2.1"
+apng4android = "3.0.5"
+coreKtx = "1.16.0"
+appcompat = "1.7.1"
+material = "1.13.0"
+activity = "1.10.1"
+constraintlayout = "2.2.2"
+recyclerview = "1.4.0"
+lifecycle = "2.9.4"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+androidx-activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activity" }
+androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version.ref = "constraintlayout" }
+androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version.ref = "recyclerview" }
+androidx-lifecycle-runtime-ktx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycle" }
+google-material = { module = "com.google.android.material:material", version.ref = "material" }
+
+coil-core = { module = "io.coil-kt.coil3:coil", version.ref = "coil" }
+coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
+avif-coder-coil = { module = "io.github.awxkee:avif-coder-coil", version.ref = "avifCoder" }
+
+apng4android-apng = { module = "com.github.penfeizhou.android.animation:apng", version.ref = "apng4android" }
+apng4android-awebp = { module = "com.github.penfeizhou.android.animation:awebp", version.ref = "apng4android" }
+apng4android-gif = { module = "com.github.penfeizhou.android.animation:gif", version.ref = "apng4android" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

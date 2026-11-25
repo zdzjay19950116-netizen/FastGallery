@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="formatlab_title">格式验证页（Debug Only）</string>
+    <string name="formatlab_hint">点任意动图可暂停/继续；静态图应一次显示完整画面</string>
+</resources>
