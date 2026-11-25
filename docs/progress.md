@@ -103,4 +103,58 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 
 1. P3 前把 P0《行为规格表》Q1–Q14 填完（网格列数/长按菜单/删除确认都靠它）。
 2. P3 只做缩略图三级缓存 + 网格页 + 多选，不要顺手改文件夹页。
-3. 真机上补一次：插卡/拔卡 + 卡上 AVIF/HEIC 能否显示（P2 直扫 + P3 解码一起验）。
+3. 真机上补一次：插卡/拔卡 + 卡上 AVIF/HEIC 能否显示（P2 直扫 + P3 解码一起验）
+
+---
+
+## P3 缩略图三级缓存 + 网格页 + 多选（2026-11-26）
+
+### 做了什么
+
+- 缩略图管线（`image/ThumbKeys` / `ThumbRequest` / `ThumbDiskCache` / `ThumbnailLoader`）
+  - L1 内存 LRU（`ref:边长:modified` 做键）、L2 `cacheDir/thumbs` 300MB LRU（WebP 80）、L3 系统 `loadThumbnail` / 卡上 `ImageDecoder` → `BitmapFactory` 降采样
+  - 解码尺寸永远等于网格列宽；并发内置卷 4 / 可移动卷 2；同键请求 in-flight 合并；`loadThumbnail` 的 HARDWARE 位图先转软件位图再写盘
+- 网格数据（`MediaItem` / `MediaPageSource` / `MediaStorePageSource` / `FilePageSource` / `MergedPageSource` / `GridRepository`）
+  - 内置卷走 `DATE_MODIFIED DESC, _ID DESC` 键集分页（每页 200，不用 LIMIT/OFFSET）
+  - 卡上走直扫结果内存分页（60s TTL）；"全部照片" = 内置 + 各卡 k 路归并
+- 网格 UI（`ui/grid/*` + `ui/common/SquareImageView`）
+  - 2–6 列，捏合实时变列（只改 `spanCount` + 重绑可见项，不重建 Adapter），列数记忆
+  - SETTLING 期间只画占位，停手 150ms 重绑；前后各一屏预取；`onViewRecycled` 取消并清图，绑定前校验 `tag`
+  - 长按进多选、点击切换、滑动选择（边缘自动滚动）、全选/取消全选
+  - 距底 20 项取下一页；空态 / 失败态
+- 入口联动：文件夹卡片点击进网格页（`FoldersActivity` + `FolderListItem` 带 volumeId/path）
+- 测试：JVM 7 例（缩略图键 3 + 分页/归并/角标 4，累计 20 例全过）；仪器测试 1 例（UiAutomation 注入双指，验证捏合变列）
+
+### 与计划书的偏差（P3 定版，后续不再改）
+
+| 偏差 | 原因 |
+|---|---|
+| 缩略图自建 `ThumbnailLoader`，没接 Coil Fetcher | Coil 3.4 已锁定制品里没有 ImageView 的 `load` 扩展，接自定义 Fetcher 要自己拼 Target；自建版把尺寸/并发/取消捏在一处，少一个不确定环节。P4 查看器继续用 Coil |
+| `media_index` 表没建 | 计划里标注"可选"；键集分页首屏 200 条最慢 501ms，够用，省一次 Room 迁移 |
+| "全选"只选已加载的 item | 分页未加载的不在内，P6 删除前必须定稿口径 |
+| 网格无删除入口 / 无查看器 / 不播动图 | 分别归 P6 / P4，按任务卡不做 |
+
+### 没做什么 / 遗留
+
+- **掉帧率欠账**：模拟器（swiftshader、debug、60Hz）实测 27.6%–35.6%，帧时间 50th 32ms，不能代表真机；P7 用 release + 真机 120Hz 复测。
+- **卡上网格没在真机验**：`ImageDecoder` 解 AVIF/HEIC、EXIF 方向、只读卡、拔卡瞬间取消，都留给真机。
+- **网格滚动位置未持久化**（P4 从查看器返回时要一起做"不重载、不回顶"）。
+- P0《行为规格表》仍为空：P3 按计划书默认值实现（4 列 / 捏合 2–6 / 长按进多选），回填后按行号改。
+
+### 运行验证结果（M3 功能达成，性能部分达标）
+
+- `DCIM/Camera` 5012 张：首屏 200 条 221/293/501ms；连续下滚 30 屏跨 3 个分页，无重复、无空白、无崩溃
+- `全部照片` 15744 张：合并源首屏 106ms
+- 多选：长按 + 滑动累计 13 项、全选 200 项、标题/按钮状态正确
+- 捏合：仪器测试通过，列数 4→6 并持久化
+- PSS 171.9MB / 150.8MB（红线 <200MB 达标）；L2 落盘 1160 个文件 / 10MB，会话内 L1 命中 94、L2 命中 160
+- logcat 无 FATAL / OOM / ANR
+
+明细见 `docs/P3-缩略图与网格报告.md`，截图 `docs/screen/p3-api36-*.jpg`。
+
+### 下一步
+
+1. P4 查看器：复用 `ThumbnailLoader` 做前后各 1 张预加载，顺手解决"返回网格不重载、位置不动"。
+2. 真机上补：卡上网格 + AVIF/HEIC + 拔卡（与 P2 欠账合并一次验完）。
+3. 全选口径与删除入口等 P6 一起定，不在 P4 预埋。
+。

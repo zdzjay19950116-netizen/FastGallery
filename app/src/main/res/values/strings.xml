@@ -16,6 +16,16 @@
     <string name="action_rescan">重新扫描</string>
     <string name="banner_all_files">开启「所有文件访问」后，才能读取 SD 卡 / U 盘里的图片</string>
     <string name="banner_action">去开启</string>
-    <string name="grid_pending">网格页在 P3 阶段实现</string>
+
+    <!-- P3 网格页 -->
+    <string name="grid_title">全部照片</string>
+    <string name="grid_subtitle">%1$d 张</string>
+    <string name="grid_selected">已选 %1$d 项</string>
+    <string name="grid_select_all">全选</string>
+    <string name="grid_select_none">取消全选</string>
+    <string name="grid_empty">这个文件夹没有图片了</string>
+    <string name="grid_back">返回</string>
+    <string name="media_desc">缩略图</string>
+    <string name="media_selected">已选中</string>
     <string name="all_files_manual_hint">没找到设置入口，请到「系统设置 → 应用 → 极速图库 → 权限」里手动开启「所有文件访问」</string>
 </resources>

@@ -14,5 +14,8 @@ sealed interface FolderListItem {
         val count: Int,
         val refs: List<String>,
         val allPhotos: Boolean = false,
+        val volumeId: String = "",
+        val path: String = "",
+        val isRemovable: Boolean = false,
     ) : FolderListItem
 }

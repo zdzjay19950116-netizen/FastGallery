@@ -1,0 +1,207 @@
+package com.fastgallery.local.ui.grid
+
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
+import com.fastgallery.local.data.media.MediaItem
+import com.fastgallery.local.databinding.ItemMediaBinding
+import com.fastgallery.local.image.ThumbRequest
+import com.fastgallery.local.image.ThumbnailLoader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * 网格适配器。三条硬规矩（§6.4 / §18.1）：
+ *
+ * 1. 绑定前先取消上一个请求，并用 `tag = ref` 校验回调，防止复用后图片错位
+ * 2. FLING 期间只画占位，停手 150ms 后才真正解码（低端机掉帧的头号原因）
+ * 3. 解码尺寸 = 当前列宽（cellPx），绝不解原图
+ *
+ * 选中状态放在这里而不是 ViewModel：它跟 item 位置强绑定，`notifyItemChanged` 才够快。
+ */
+class GridAdapter(
+    private val loader: ThumbnailLoader,
+    private val onItemClick: (position: Int) -> Unit,
+) : RecyclerView.Adapter<GridAdapter.Holder>() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val items = ArrayList<MediaItem>()
+    private val selectedRefs = HashSet<String>()
+
+    var cellPx: Int = 0
+    var fastScrolling: Boolean = false
+    var selectionMode: Boolean = false
+        private set
+
+    fun item(position: Int): MediaItem = items[position]
+
+    fun itemOrNull(position: Int): MediaItem? = items.getOrNull(position)
+
+    fun submit(page: List<MediaItem>, reset: Boolean) {
+        if (reset) {
+            items.clear()
+            selectedRefs.clear()
+            selectionMode = false
+            items.addAll(page)
+            notifyDataSetChanged()
+            return
+        }
+        if (page.isEmpty()) return
+        val start = items.size
+        items.addAll(page)
+        notifyItemRangeInserted(start, page.size)
+    }
+
+    // ------------------------------------------------------------------ 多选
+
+    fun selectedCount(): Int = selectedRefs.size
+
+    fun isSelected(position: Int): Boolean = items.getOrNull(position)?.let { selectedRefs.contains(it.ref) } == true
+
+    fun enterSelection(position: Int) {
+        selectionMode = true
+        val item = items.getOrNull(position) ?: return
+        selectedRefs.add(item.ref)
+        notifyItemChanged(position)
+    }
+
+    fun toggle(position: Int) {
+        val item = items.getOrNull(position) ?: return
+        if (!selectedRefs.remove(item.ref)) selectedRefs.add(item.ref)
+        notifyItemChanged(position)
+        if (selectedRefs.isEmpty()) exitSelection()
+    }
+
+    /** 滑动选择：把 anchor..position 整段置为选中（跳过已选，减少刷新量） */
+    fun selectRange(anchor: Int, position: Int) {
+        val from = minOf(anchor, position).coerceAtLeast(0)
+        val to = maxOf(anchor, position).coerceAtMost(items.size - 1)
+        if (to < from) return
+        for (index in from..to) {
+            val item = items[index]
+            if (selectedRefs.add(item.ref)) notifyItemChanged(index)
+        }
+    }
+
+    fun toggleSelectAll() {
+        if (selectedRefs.size == items.size) {
+            clearSelection()
+        } else {
+            items.forEach { selectedRefs.add(it.ref) }
+            notifyDataSetChanged()
+        }
+    }
+
+    fun clearSelection() {
+        selectedRefs.clear()
+        notifyDataSetChanged()
+    }
+
+    fun exitSelection() {
+        selectionMode = false
+        selectedRefs.clear()
+        notifyDataSetChanged()
+    }
+
+    fun notifyRangeChanged(firstVisible: Int, lastVisible: Int) {
+        if (items.isEmpty()) return
+        val from = firstVisible.coerceIn(0, items.size - 1)
+        val to = lastVisible.coerceIn(0, items.size - 1)
+        if (to < from) return
+        notifyItemRangeChanged(from, to - from + 1)
+    }
+
+    /** 前后各一屏的预取；滚得越快越依赖它，所以只排轻量请求，不解码缩略图以外的东西 */
+    fun prefetchAround(firstVisible: Int, lastVisible: Int, spanCount: Int) {
+        if (items.isEmpty() || cellPx <= 0) return
+        val visibleCount = (lastVisible - firstVisible + 1).coerceAtLeast(1)
+        val rows = (visibleCount + spanCount - 1) / spanCount
+        val distance = rows * spanCount
+        val from = (firstVisible - distance).coerceAtLeast(0)
+        val to = (lastVisible + distance).coerceAtMost(items.size - 1)
+        if (to < from) return
+        val requests = ArrayList<ThumbRequest>(to - from + 1)
+        for (index in from..to) {
+            val item = items[index]
+            requests.add(ThumbRequest(item.ref, item.modified, item.isRemovable))
+        }
+        loader.prefetch(requests, cellPx)
+    }
+
+    fun cancel() {
+        scope.cancel()
+    }
+
+    // ------------------------------------------------------------------ RecyclerView 回调
+
+    override fun getItemCount(): Int = items.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =
+        Holder(ItemMediaBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val item = items[position]
+        holder.bind(item, isSelected(position), cellPx, fastScrolling, selectionMode)
+        holder.binding.root.setOnClickListener {
+            val current = holder.bindingAdapterPosition
+            if (current != RecyclerView.NO_POSITION) onItemClick(current)
+        }
+    }
+
+    override fun onViewRecycled(holder: Holder) {
+        holder.recycle()
+        super.onViewRecycled(holder)
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        cancel()
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    inner class Holder(val binding: ItemMediaBinding) : RecyclerView.ViewHolder(binding.root) {
+
+        private var job: Job? = null
+
+        fun bind(item: MediaItem, selected: Boolean, cellPx: Int, fastScrolling: Boolean, selectionMode: Boolean) {
+            job?.cancel()
+            // tag 校验：复用后旧请求回来不能覆盖新图（图库类 App 最常见的错位 bug）
+            binding.image.tag = item.ref
+            binding.image.setImageDrawable(null)
+
+            val badge = item.badge
+            if (badge == null) {
+                binding.badge.visibility = View.GONE
+            } else {
+                binding.badge.text = badge
+                binding.badge.visibility = View.VISIBLE
+            }
+
+            binding.selectionScrim.visibility = if (selected) View.VISIBLE else View.GONE
+            binding.selectionCheck.visibility = if (selected) View.VISIBLE else View.GONE
+
+            if (fastScrolling || cellPx <= 0) return
+
+            job = scope.launch {
+                val bitmap = loader.load(
+                    ThumbRequest(ref = item.ref, modified = item.modified, isRemovable = item.isRemovable),
+                    cellPx,
+                )
+                if (binding.image.tag == item.ref && bitmap != null) {
+                    binding.image.setImageBitmap(bitmap)
+                }
+            }
+        }
+
+        fun recycle() {
+            job?.cancel()
+            job = null
+            binding.image.tag = null
+            binding.image.setImageDrawable(null)
+        }
+    }
+}

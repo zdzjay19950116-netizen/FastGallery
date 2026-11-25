@@ -4,4 +4,7 @@
     <color name="banner_background">#FFF3E0</color>
     <color name="banner_text">#8A5300</color>
     <color name="text_secondary">#808080</color>
+    <!-- P3 网格 -->
+    <color name="media_placeholder">#1A808080</color>
+    <color name="selection_scrim">#66000000</color>
 </resources>

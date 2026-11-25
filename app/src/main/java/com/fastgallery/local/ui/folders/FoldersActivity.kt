@@ -18,6 +18,7 @@ import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.repo.FoldersUiState
 import com.fastgallery.local.databinding.ActivityFoldersBinding
+import com.fastgallery.local.ui.grid.GridActivity
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -61,9 +62,7 @@ class FoldersActivity : AppCompatActivity() {
             coverLoader = ServiceLocator.coverLoader,
             coverCellSize = coverCellSize(spanCount),
             allPhotosCellSize = dp(ALL_PHOTOS_COVER_DP) / 2,
-            onCardClick = {
-                Toast.makeText(this, R.string.grid_pending, Toast.LENGTH_SHORT).show()
-            },
+            onCardClick = { card -> openGrid(card) },
         )
         binding.recycler.adapter = adapter
 
@@ -146,6 +145,9 @@ class FoldersActivity : AppCompatActivity() {
                         title = folder.displayName.ifBlank { getString(R.string.folder_root) },
                         count = folder.imageCount,
                         refs = folder.coverRefList(),
+                        volumeId = folder.volumeId,
+                        path = folder.path,
+                        isRemovable = group.volume.isRemovable,
                     ),
                 )
             }
@@ -174,6 +176,22 @@ class FoldersActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    // ------------------------------------------------------------------ 跳转
+
+    /** 点卡片进网格页（P3）。"全部照片"不带卷/目录，交给 GridViewModel 走多源合并 */
+    private fun openGrid(card: FolderListItem.Card) {
+        startActivity(
+            GridActivity.intent(
+                context = this,
+                volumeId = card.volumeId,
+                folderPath = card.path,
+                title = card.title,
+                allPhotos = card.allPhotos,
+                count = card.count,
+            ),
+        )
+    }
 
     // ------------------------------------------------------------------ 权限
 
