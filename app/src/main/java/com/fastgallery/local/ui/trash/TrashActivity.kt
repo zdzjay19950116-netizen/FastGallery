@@ -7,6 +7,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
+import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.db.TrashMetaEntity
 import com.fastgallery.local.databinding.ActivityTrashBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -27,6 +28,7 @@ class TrashActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityTrashBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applySystemBarInsets(binding.root)
 
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.inflateMenu(R.menu.menu_trash)

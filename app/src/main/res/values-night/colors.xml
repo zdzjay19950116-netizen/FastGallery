@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色模式（P7）：原来这几个色是浅色专供的，夜间会变成刺眼的浅橙条 / 死灰，
+         这里只覆盖需要区分明暗的几项，其余沿用 values/colors.xml -->
+    <color name="cover_placeholder">#26FFFFFF</color>
+    <color name="media_placeholder">#26FFFFFF</color>
+    <color name="banner_background">#3A2A0F</color>
+    <color name="banner_text">#FFD79A</color>
+    <color name="text_secondary">#A6A6A6</color>
+    <color name="selection_scrim">#88000000</color>
+    <color name="delete_red">#FF6B6B</color>
+</resources>

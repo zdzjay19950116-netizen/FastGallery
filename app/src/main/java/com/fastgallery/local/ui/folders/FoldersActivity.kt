@@ -23,6 +23,7 @@ import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
+import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.prefs.SortKey
@@ -73,6 +74,8 @@ class FoldersActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityFoldersBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // P7：targetSdk 36 在 Android 15+ 强制 edge-to-edge，补系统栏内边距（否则首屏标题压状态栏）
+        applySystemBarInsets(binding.root)
 
         val spanCount = if (resources.configuration.screenWidthDp >= 600) 3 else 2
         val layoutManager = GridLayoutManager(this, spanCount).apply {

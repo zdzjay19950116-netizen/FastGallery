@@ -14,8 +14,8 @@ android {
         applicationId = "com.fastgallery.local"
         minSdk = 30
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.6.0-p6"
+        versionCode = 7
+        versionName = "0.7.0-p7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

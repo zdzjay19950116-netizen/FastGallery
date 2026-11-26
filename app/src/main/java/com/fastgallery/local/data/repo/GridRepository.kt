@@ -1,12 +1,12 @@
 package com.fastgallery.local.data.repo
 
 import android.content.Context
+import android.os.SystemClock
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EmptyPageSource
 import com.fastgallery.local.data.media.FilePageSource
-import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaOrder
@@ -136,6 +136,11 @@ class GridRepository(
      * 排序分流（R-04）：
      * - 默认"时间/降序"继续走流式键集分页，首屏不变慢；
      * - 其余组合（名称、大小、升序）一次性把目录读成快照再排，牺牲一次加载时间换取任意排序。
+     *
+     * P7 实测（15000 张"全部照片"切名称排序）整表读入 + 排序 597ms，已在 S1 验收线（<1s）内，
+     * 所以**没有**改成"SQL 键集分页"：SQLite 的 COLLATE NOCASE 与内存比较器的折叠规则
+     * 不可能逐字节一致，一旦不一致就是漏图/重复（红线缺陷），不值得为 0.5 秒冒这个险。
+     * 这一轮只把 drain 从"每 1000 条一次游标"改成"一次查询取满"，并打点留数据。
      */
     private suspend fun order(
         sources: List<MediaPageSource>,
@@ -148,18 +153,16 @@ class GridRepository(
     }
 
     private suspend fun drain(sources: List<MediaPageSource>): List<MediaItem> {
+        val started = SystemClock.elapsedRealtime()
         val merged = merge(sources)
-        val out = ArrayList<MediaItem>(DRAIN_PAGE)
-        var cursor: MediaCursor? = null
-        while (out.size < DRAIN_CAP) {
-            val page = merged.loadPage(cursor, DRAIN_PAGE)
-            if (page.isEmpty()) break
-            out.addAll(page)
-            if (page.size < DRAIN_PAGE) break
-            cursor = MediaCursor.of(page.last())
-        }
+        // 一次查询取满：原来的 1000/批要来回 15 次游标，纯往返开销就有上百毫秒
+        val all = merged.loadPage(null, DRAIN_CAP)
         merged.close()
-        return out
+        Lg.i(
+            "P7Perf sortDrain ms=${SystemClock.elapsedRealtime() - started} " +
+                "items=${all.size} sources=${sources.size}",
+        )
+        return all
     }
 
     private fun comparatorFor(sort: SortKey, ascending: Boolean): Comparator<MediaItem> {
@@ -223,10 +226,7 @@ class GridRepository(
     companion object {
         private const val CARD_SCAN_TTL_MS = 60_000L
 
-        /** 快照排序时每批读多少条（不是页大小，别和 GridViewModel.PAGE_SIZE 混） */
-        private const val DRAIN_PAGE = 1_000
-
-        /** 安全阀：任何情况下不把超过 4 万条读进内存 */
+        /** 安全阀：任何情况下不把超过 4 万条读进内存（快速排序的整表读入用） */
         private const val DRAIN_CAP = 40_000
     }
 }

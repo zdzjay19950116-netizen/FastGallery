@@ -16,6 +16,7 @@ import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
+import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.prefs.DeletePrefs
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.delete.DeleteMode
@@ -52,6 +53,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applySystemBarInsets(binding.root)
         binding.toolbar.setNavigationOnClickListener { finish() }
 
         // 删除方式：三选一，改完立刻落盘（网格页下次删除就按新口径走）

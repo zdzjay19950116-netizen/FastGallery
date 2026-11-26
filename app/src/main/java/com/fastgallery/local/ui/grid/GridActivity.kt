@@ -28,6 +28,7 @@ import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionHelper
+import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.databinding.ActivityGridBinding
@@ -138,6 +139,8 @@ class GridActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityGridBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // P7：网格页底部的删除条与最后一行格子都要躲开手势条（§10 共性）
+        applySystemBarInsets(binding.root)
 
         spanCount = spanPrefs.getInt(KEY_SPAN, DEFAULT_SPAN).coerceIn(GridTouchController.MIN_SPAN, GridTouchController.MAX_SPAN)
         totalCount = intent.getIntExtra(EXTRA_COUNT, 0)

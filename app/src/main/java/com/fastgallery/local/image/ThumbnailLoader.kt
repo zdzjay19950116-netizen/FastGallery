@@ -51,11 +51,23 @@ class ThumbnailLoader(
     private val primaryDispatcher = Dispatchers.IO.limitedParallelism(PRIMARY_PARALLELISM)
     private val removableDispatcher = Dispatchers.IO.limitedParallelism(REMOVABLE_PARALLELISM)
 
+    /**
+     * P7：预取单独一条 1 并发的慢车道。
+     *
+     * 原来预取和可见项共用 4 并发，一次停手会往队列里塞 ±1 屏（6 列时 100+ 个请求），
+     * 用户再滑时可见项排在预取后面 —— 实测"滑停再滑"的掉帧率 17%、连续滑 8.6%，
+     * 差的就是这条队列。预取本来就允许慢，不能挤占可见项。
+     */
+    private val prefetchDispatcher = Dispatchers.IO.limitedParallelism(PREFETCH_PARALLELISM)
+
     private val memoryHits = AtomicInteger()
     private val diskHits = AtomicInteger()
     private val misses = AtomicInteger()
 
-    suspend fun load(request: ThumbRequest, targetPx: Int): Bitmap? {
+    suspend fun load(request: ThumbRequest, targetPx: Int): Bitmap? =
+        load(request, targetPx, lowPriority = false)
+
+    private suspend fun load(request: ThumbRequest, targetPx: Int, lowPriority: Boolean): Bitmap? {
         if (targetPx <= 0 || request.ref.isBlank()) return null
         val memoryKey = ThumbKeys.memoryKey(request.ref, targetPx, request.modified)
         memory.get(memoryKey)?.let {
@@ -63,7 +75,7 @@ class ThumbnailLoader(
             return it
         }
         val work = inFlight[memoryKey] ?: synchronized(inFlight) {
-            inFlight[memoryKey] ?: scope.async { decodeAndCache(request, targetPx, memoryKey) }
+            inFlight[memoryKey] ?: scope.async { decodeAndCache(request, targetPx, memoryKey, lowPriority) }
                 .also { inFlight[memoryKey] = it }
         }
         val bitmap = work.await()
@@ -71,7 +83,7 @@ class ThumbnailLoader(
         return bitmap
     }
 
-    /** 预取：只往缓存里填，不关心结果。前后各一屏用这个。 */
+    /** 预取：只往缓存里填，不关心结果。前后各一屏用这个，走独立慢车道不抢可见项。 */
     fun prefetch(requests: List<ThumbRequest>, targetPx: Int) {
         if (requests.isEmpty() || targetPx <= 0) return
         for (request in requests) {
@@ -79,7 +91,7 @@ class ThumbnailLoader(
             val memoryKey = ThumbKeys.memoryKey(request.ref, targetPx, request.modified)
             if (memory.get(memoryKey) != null) continue
             if (inFlight.containsKey(memoryKey)) continue
-            scope.launch { runCatching { load(request, targetPx) } }
+            scope.launch { runCatching { load(request, targetPx, lowPriority = true) } }
         }
     }
 
@@ -101,6 +113,7 @@ class ThumbnailLoader(
         request: ThumbRequest,
         targetPx: Int,
         memoryKey: String,
+        lowPriority: Boolean,
     ): Bitmap? {
         val started = SystemClock.elapsedRealtime()
         val diskName = ThumbKeys.diskName(request.ref, targetPx, request.modified)
@@ -109,7 +122,12 @@ class ThumbnailLoader(
             return it
         }
         misses.incrementAndGet()
-        val bitmap = withContext(if (request.isRemovable) removableDispatcher else primaryDispatcher) {
+        val dispatcher = when {
+            lowPriority -> prefetchDispatcher
+            request.isRemovable -> removableDispatcher
+            else -> primaryDispatcher
+        }
+        val bitmap = withContext(dispatcher) {
             runCatching { decodeSource(request, targetPx) }.onFailure { t ->
                 Lg.w("thumb decode failed ref=${request.ref} ${t.message}")
             }.getOrNull()
@@ -190,8 +208,13 @@ class ThumbnailLoader(
         null
     }
 
+    /**
+     * P7 内存治理：L1 从 maxMemory 的 1/4（上限 128MB）收紧到 1/6（上限 64MB）。
+     * 实测在 4002 张目录里滑完 PSS 276MB，超过 §6.5 的 200MB 红线；L2 磁盘缓存兜得住回读，
+     * L1 少留一半只是让"回滚几屏"多走一次磁盘（<5ms/张），换回 60MB 常驻内存。
+     */
     private fun memoryBudgetKb(): Int {
-        val budget = (Runtime.getRuntime().maxMemory() / 1024 / 4).toInt()
+        val budget = (Runtime.getRuntime().maxMemory() / 1024 / 6).toInt()
         return budget.coerceIn(8 * 1024, MAX_MEMORY_KB)
     }
 
@@ -199,7 +222,10 @@ class ThumbnailLoader(
         private const val DIR_NAME = "thumbs"
         private const val PRIMARY_PARALLELISM = 4
         private const val REMOVABLE_PARALLELISM = 2
-        private const val MAX_MEMORY_KB = 128 * 1024
+
+        /** 预取慢车道：1 并发，慢没关系，别和可见项抢 */
+        private const val PREFETCH_PARALLELISM = 1
+        private const val MAX_MEMORY_KB = 64 * 1024
         private const val SLOW_DECODE_MS = 20L
     }
 }
