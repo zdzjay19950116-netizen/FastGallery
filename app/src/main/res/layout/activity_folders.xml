@@ -14,6 +14,47 @@
         app:layout_constraintTop_toTopOf="parent"
         app:title="@string/folders_title" />
 
+    <!-- R1：多选态的操作栏，只在长按进入多选后出现 -->
+    <include
+        android:id="@+id/selectionBar"
+        layout="@layout/view_selection_bar"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/toolbar" />
+
+    <!-- R1：批量删除时的细进度条 -->
+    <LinearLayout
+        android:id="@+id/deleteProgressWrap"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/selectionBar">
+
+        <TextView
+            android:id="@+id/deleteProgressText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="12dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="2dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <ProgressBar
+            android:id="@+id/deleteProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:importantForAccessibility="no" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/permissionBanner"
         android:layout_width="0dp"
@@ -29,7 +70,7 @@
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/toolbar" />
+        app:layout_constraintTop_toBottomOf="@id/deleteProgressWrap" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler"

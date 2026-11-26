@@ -6,7 +6,8 @@ package com.fastgallery.local.ui.folders
  */
 sealed interface FolderListItem {
 
-    data class Header(val title: String, val count: Int) : FolderListItem
+    /** [key] = 所属卷的 id，列表做增量刷新时用它识别"同一条标题"（张数变了也还是它） */
+    data class Header(val title: String, val count: Int, val key: String = "") : FolderListItem
 
     data class Card(
         val key: String,

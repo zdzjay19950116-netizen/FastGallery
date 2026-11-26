@@ -45,7 +45,15 @@ class DeleteEngine(
 
     // ------------------------------------------------------------------ 删除
 
-    suspend fun delete(items: List<DeleteItem>, mode: DeleteMode): DeleteOutcome =
+    /**
+     * @param onProgress 每结算一项（删掉 / 转系统确认 / 失败都算）回调一次，参数是本轮累计已结算数。
+     * 默认空实现，网格页与查看器的现有调用不用改。
+     */
+    suspend fun delete(
+        items: List<DeleteItem>,
+        mode: DeleteMode,
+        onProgress: (Int) -> Unit = {},
+    ): DeleteOutcome =
         withContext(Dispatchers.IO) {
             if (items.isEmpty()) return@withContext DeleteOutcome()
 
@@ -55,6 +63,11 @@ class DeleteEngine(
             val needsConfirm = ArrayList<DeleteItem>()
             val failures = ArrayList<DeleteFailure>()
             val scanPaths = ArrayList<String>(items.size)
+            var settled = 0
+            val settle: () -> Unit = {
+                settled++
+                runCatching { onProgress(settled) }
+            }
 
             // 能不能直删要最先算：回收站靠 rename，没「所有文件访问」时连真实路径都拿不到
             val canDirect = PermissionHelper.canDeleteDirectly()
@@ -82,6 +95,7 @@ class DeleteEngine(
                         failures.add(DeleteFailure(item, reason, result.detail))
                     }
                 }
+                settle()
             }
 
             // 2) 直删 / 3) 系统确认框
@@ -92,12 +106,14 @@ class DeleteEngine(
 
             if (!canDirect) {
                 needsConfirm.addAll(directItems)
+                repeat(directItems.size) { settle() }
             } else {
-                deleteInBatches(directItems, removed, needsConfirm, failures)
+                deleteInBatches(directItems, removed, needsConfirm, failures, settle)
             }
             for (item in fileItems) {
                 val failure = deleteFile(item, scanPaths)
                 if (failure != null) failures.add(failure) else removed.add(item)
+                settle()
             }
 
             if (scanPaths.isNotEmpty()) {
@@ -112,6 +128,8 @@ class DeleteEngine(
                     "trashed=${trashedIds.size} confirm=${needsConfirm.size} fail=${failures.size} " +
                     "mode=$mode direct=$canDirect",
             )
+            // 兜底对齐：中途任何分支没结算到，也让进度条走到头
+            if (settled != items.size) runCatching { onProgress(items.size) }
             DeleteOutcome(
                 requested = items.size,
                 removed = removed,
@@ -132,8 +150,10 @@ class DeleteEngine(
         removed: MutableList<DeleteItem>,
         needsConfirm: MutableList<DeleteItem>,
         failures: MutableList<DeleteFailure>,
+        settle: () -> Unit = {},
     ) {
         if (items.isEmpty()) return
+        val lock = Any()
         var batched = 0
         val retry = ArrayList<DeleteItem>()
         val gate = Semaphore(BATCH_PARALLELISM)
@@ -141,25 +161,29 @@ class DeleteEngine(
             for ((base, group) in items.groupBy { DeleteBatching.collectionOf(it.ref) }) {
                 group.chunked(DeleteBatching.CHUNK).map { chunk ->
                     async(Dispatchers.IO) {
-                        gate.withPermit {
-                            val ids = chunk.mapNotNull { DeleteBatching.idOf(it.ref) }
-                            if (ids.size != chunk.size) return@withPermit null
+                        val ids = chunk.mapNotNull { DeleteBatching.idOf(it.ref) }
+                        val deleted = if (ids.size != chunk.size) null else gate.withPermit {
                             runCatching {
                                 resolver.delete(Uri.parse(base), DeleteBatching.selectionOf(ids), null)
                             }.getOrNull()
-                        } to chunk
+                        }
+                        // R1 真机验收补丁：谁回来谁结算，别攒到 awaitAll 之后。
+                        // 内置存储只有一个 collection，原来的写法是整批并发跑完才 settle，
+                        // 3000 张会一直显示「正在删除 0 / 3000」，直到最后一刻跳满。
+                        synchronized(lock) {
+                            if (deleted != null && deleted >= chunk.size) {
+                                removed.addAll(chunk)
+                                batched++
+                                repeat(chunk.size) { settle() }
+                            } else {
+                                retry.addAll(chunk)
+                            }
+                        }
                     }
-                }.awaitAll().forEach { (deleted, chunk) ->
-                    if (deleted != null && deleted >= chunk.size) {
-                        removed.addAll(chunk)
-                        batched++
-                    } else {
-                        retry.addAll(chunk)
-                    }
-                }
+                }.awaitAll()
             }
         }
-        if (retry.isNotEmpty()) deleteOneByOne(retry, removed, needsConfirm, failures)
+        if (retry.isNotEmpty()) deleteOneByOne(retry, removed, needsConfirm, failures, settle)
         Lg.i("P6 delete batch chunks=$batched retry=${retry.size} items=${items.size}")
     }
 
@@ -168,6 +192,7 @@ class DeleteEngine(
         removed: MutableList<DeleteItem>,
         needsConfirm: MutableList<DeleteItem>,
         failures: MutableList<DeleteFailure>,
+        settle: () -> Unit = {},
     ) {
         for (item in items) {
             try {
@@ -186,6 +211,7 @@ class DeleteEngine(
                 notePending(item, reason)
                 failures.add(DeleteFailure(item, reason, t.message))
             }
+            settle()
         }
     }
 

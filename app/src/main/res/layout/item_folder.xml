@@ -27,6 +27,31 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
+        <!-- R1 多选：选中时盖一层遮罩，右上角显示勾选圆圈 -->
+        <View
+            android:id="@+id/selectionScrim"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:background="@color/selection_scrim"
+            android:visibility="gone"
+            app:layout_constraintBottom_toBottomOf="@id/cover"
+            app:layout_constraintEnd_toEndOf="@id/cover"
+            app:layout_constraintStart_toStartOf="@id/cover"
+            app:layout_constraintTop_toTopOf="@id/cover" />
+
+        <ImageView
+            android:id="@+id/selectionCheck"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@string/media_selected"
+            android:padding="4dp"
+            android:src="@drawable/ic_check"
+            android:visibility="gone"
+            app:layout_constraintEnd_toEndOf="@id/cover"
+            app:layout_constraintTop_toTopOf="@id/cover" />
+
         <TextView
             android:id="@+id/name"
             android:layout_width="0dp"

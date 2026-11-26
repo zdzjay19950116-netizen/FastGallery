@@ -3,6 +3,7 @@ package com.fastgallery.local.data.repo
 import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.prefs.SortKey
+import com.fastgallery.local.delete.DeleteFailureReason
 
 /** 一个卷下面的一组文件夹（文件夹页按卷分组） */
 data class VolumeGroup(
@@ -37,4 +38,31 @@ data class FoldersUiState(
     val folderAsc: Boolean = false,
     /** 当前被隐藏的 (volumeId/path) 集合：卡片要据此显示"已隐藏"标签 */
     val hiddenKeys: Set<String> = emptySet(),
+
+    // ------------------------------------------------------------ R1：多选与批量删除
+
+    /** 多选态下被选中的文件夹（"volumeId/path"）；为空表示不在多选态 */
+    val selectedKeys: Set<String> = emptySet(),
+
+    /**
+     * 正在删除的文件夹：确认删除的那一刻就进这个集合，列表立刻不再渲染它们，
+     * 直到删除结束（成功或失败）才移除。后台刷新期间也靠它挡住，卡片不会闪回来。
+     */
+    val deletingKeys: Set<String> = emptySet(),
+
+    /** 删除进度（已处理的项数 / 预计总项数）。只在 deletingKeys 非空时显示 */
+    val deleteDone: Int = 0,
+    val deleteTotal: Int = 0,
+
+    /** 这一轮删除里没删掉的文件夹：卡片已回到列表，UI 提示原因并提供"重试" */
+    val deleteFailures: List<FolderDeleteFailure> = emptyList(),
+)
+
+/** 没删掉的文件夹。[key] 与 [FoldersUiState.deletingKeys] 同一口径 */
+data class FolderDeleteFailure(
+    val key: String,
+    val volumeId: String,
+    val path: String,
+    val reason: DeleteFailureReason,
+    val detail: String? = null,
 )

@@ -141,6 +141,17 @@
     <string name="folder_pinned_tag">已置顶</string>
     <string name="folder_delete_empty">这个文件夹里没有可删除的项</string>
 
+    <!-- R1：文件夹多选批量删除 -->
+    <string name="folder_selected_count">已选 %1$d 个文件夹</string>
+    <string name="folder_selection_done">完成</string>
+    <string name="folder_delete_multi_title">删除 %1$d 个文件夹？</string>
+    <string name="folder_delete_multi_message">将删除 %1$d 个文件夹，共 %2$d 张图片、%3$d 个视频。</string>
+    <string name="folder_delete_trash_hint">可在最近删除中恢复。</string>
+    <string name="folder_delete_irreversible">此操作无法撤销。</string>
+    <string name="folder_deleting_progress">正在删除 %1$d / %2$d</string>
+    <string name="folder_delete_failed">「%1$s」没删掉：%2$s</string>
+    <string name="folder_delete_failed_multi">%1$d 个文件夹没删掉：%2$s</string>
+
     <string name="viewer_delete">删除</string>
     <string name="viewer_delete_title">删除这张？</string>
     <string name="viewer_delete_message">删除后无法恢复。</string>
@@ -154,6 +165,6 @@
     <string name="settings_sort_value">%1$s / %2$s</string>
     <string name="settings_section_hidden">隐藏文件夹</string>
     <string name="settings_show_hidden">显示隐藏的文件夹</string>
-    <string name="settings_hidden_hint">长按任意文件夹可隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
+    <string name="settings_hidden_hint">长按任意文件夹可进入多选，批量隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
     <string name="settings_hidden_count">已隐藏 %1$d 个文件夹</string>
 </resources>

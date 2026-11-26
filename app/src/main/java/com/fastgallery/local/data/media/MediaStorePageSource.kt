@@ -8,6 +8,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * 列表预分配容量。
+ *
+ * `limit` 的语义是"最多读多少行"，不等于"一开始就占多少格"。R1 的闪退就是把它直接传给了
+ * `ArrayList(capacity)`：删整个文件夹时传的是 Int.MAX_VALUE，于是先去申请 2147483647 个引用
+ * （约 8GB），在 256MB 堆上限的手机上当场 OOM。所以预分配单独设上限，真正装多少条不受影响。
+ */
+internal fun preallocCapacity(limit: Int): Int = limit.coerceIn(0, PREALLOC_CAP)
+
+/** 预分配上限：一页远用不到这么多，只是避免小页反复扩容 */
+private const val PREALLOC_CAP = 1024
+
+/**
  * 内置卷的分页查询（§5.2）：按目录条件 + `_ID` 键集分页。
  *
  * 要点：
@@ -58,7 +70,7 @@ class MediaStorePageSource(
             }
             val selection = if (clauses.isEmpty()) null else clauses.joinToString(" AND ")
             val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns._ID} DESC"
-            val result = ArrayList<MediaItem>(limit)
+            val result = ArrayList<MediaItem>(preallocCapacity(limit))
             try {
                 context.contentResolver.query(
                     collection,

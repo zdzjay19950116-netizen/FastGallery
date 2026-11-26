@@ -118,6 +118,26 @@ class MediaPagingTest {
         assertEquals(listOf("a2", "b2"), second.map { it.ref })
     }
 
+    /** R1 闪退回归：预分配容量不能跟着 limit 走，否则 Int.MAX_VALUE 就是一次 8GB 的申请 */
+    @Test
+    fun preallocCapacity_isCappedRegardlessOfLimit() {
+        assertEquals(1024, preallocCapacity(Int.MAX_VALUE))
+        assertEquals(1024, preallocCapacity(40_000))
+        assertEquals(64, preallocCapacity(64))
+        assertEquals(0, preallocCapacity(0))
+        assertEquals(0, preallocCapacity(-5))
+    }
+
+    /** 同一个坑的另一半：合并层也按 limit 预分配，并且乘了 2 */
+    @Test
+    fun merged_acceptsUnlimitedRequestWithoutPreallocating() = runBlocking {
+        val merged = MergedPageSource(
+            listOf(FilePageSource(listOf(item("a", 100))), FilePageSource(listOf(item("b", 90)))),
+        )
+        val page = merged.loadPage(after = null, limit = Int.MAX_VALUE)
+        assertEquals(listOf("a", "b"), page.map { it.ref })
+    }
+
     /** 每次调用都返回同一批（不理会游标），专门用来制造"边界重复" */
     private class RepeatSource(private val items: List<MediaItem>) : MediaPageSource {
         override suspend fun loadPage(after: MediaCursor?, limit: Int): List<MediaItem> = items.take(limit)

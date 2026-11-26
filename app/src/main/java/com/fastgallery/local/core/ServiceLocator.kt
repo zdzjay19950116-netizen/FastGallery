@@ -1,6 +1,9 @@
 package com.fastgallery.local.core
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.MediaStoreSource
@@ -24,6 +27,12 @@ import com.fastgallery.local.image.ThumbnailLoader
 object ServiceLocator {
 
     private lateinit var appContext: Context
+
+    /**
+     * R1：应用级作用域。删除文件夹这种"离开页面也必须做完"的任务挂在这里，
+     * 不再跟着 Activity 的 lifecycleScope 走 —— 否则中途退出会取消协程，留下删了一半的目录。
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val database: GalleryDatabase by lazy { GalleryDatabase.open(appContext) }
 

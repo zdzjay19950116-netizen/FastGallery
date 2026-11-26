@@ -4,9 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import android.widget.PopupMenu
 import android.widget.RadioGroup
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.GridLayoutManager
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
@@ -24,12 +25,16 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.core.ui.applySystemBarInsets
+import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.prefs.SortKey
+import com.fastgallery.local.data.repo.FolderDeleteFailure
 import com.fastgallery.local.data.repo.FoldersUiState
 import com.fastgallery.local.databinding.ActivityFoldersBinding
+import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
+import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.ui.grid.GridActivity
 import com.fastgallery.local.ui.settings.SettingsActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -41,8 +46,10 @@ import kotlinx.coroutines.launch
 /**
  * 首屏文件夹页：只列"有图片的文件夹"，按卷分组，四宫格拼贴封面。
  *
- * P6 只加了两个入口：溢出菜单的「设置」、以及 Android 14「仅选择部分照片」的说明条（§9.4）。
- * 文件夹卡片本身的交互一行没改。
+ * P6 加了两个入口：溢出菜单的「设置」、以及 Android 14「仅选择部分照片」的说明条（§9.4）。
+ *
+ * R1 起长按进入多选：顶部操作栏可批量删除 / 隐藏 / 置顶，返回键或「完成」退出。
+ * 原来的单个长按菜单（隐藏 / 置顶 / 删除一个）被它取代。删除流程本身在 [FoldersViewModel]。
  */
 class FoldersActivity : AppCompatActivity() {
 
@@ -62,6 +69,9 @@ class FoldersActivity : AppCompatActivity() {
         }
 
     private var firstRenderLogged = false
+
+    /** 上一帧是否处于"删除中"，用来在删除结束时提示一次结果 */
+    private var wasDeleting = false
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -85,15 +95,21 @@ class FoldersActivity : AppCompatActivity() {
             }
         }
         binding.recycler.layoutManager = layoutManager
-        // 文件夹卡片不需要 item 动画，省一帧也不会有视觉损失
-        binding.recycler.itemAnimator = null
+        // R1：只为"删除"打开动画 —— 被删的卡片 200ms 渐隐、后面的卡片补位。
+        // 内容变化（changeDuration）保持关闭，封面重取不会闪
+        binding.recycler.itemAnimator = DefaultItemAnimator().apply {
+            addDuration = REMOVE_ANIM_MS
+            moveDuration = REMOVE_ANIM_MS
+            removeDuration = REMOVE_ANIM_MS
+            changeDuration = 0L
+        }
 
         adapter = FoldersAdapter(
             coverLoader = ServiceLocator.coverLoader,
             coverCellSize = coverCellSize(spanCount),
             allPhotosCellSize = dp(ALL_PHOTOS_COVER_DP) / 2,
-            onCardClick = { card -> openGrid(card) },
-            onCardLongClick = { card, anchor -> showFolderMenu(card, anchor) },
+            onCardClick = { card -> onCardClicked(card) },
+            onCardLongClick = { card, _ -> onCardLongClicked(card) },
         )
         binding.recycler.adapter = adapter
 
@@ -125,9 +141,42 @@ class FoldersActivity : AppCompatActivity() {
             }
         }
 
+        // R1：多选操作栏
+        binding.selectionBar.actionSelectAll.setOnClickListener {
+            val all = adapter.selectableKeys()
+            if (viewModel.state.value.selectedKeys.containsAll(all)) {
+                viewModel.clearSelection()
+            } else {
+                viewModel.selectAll(all)
+            }
+        }
+        binding.selectionBar.actionHide.setOnClickListener { applyHideOrUnhide() }
+        binding.selectionBar.actionPin.setOnClickListener { applyPinOrUnpin() }
+        binding.selectionBar.actionDelete.setOnClickListener { confirmDeleteSelected() }
+        binding.selectionBar.actionDone.setOnClickListener { viewModel.clearSelection() }
+
+        // R1：多选态下返回键先退出多选，不离开页面
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (viewModel.state.value.selectedKeys.isNotEmpty()) {
+                    viewModel.clearSelection()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.state.collectLatest { render(it) }
+                launch { viewModel.state.collectLatest { render(it) } }
+                // 没有「所有文件访问」时，删除流程把要确认的项交到这里，由页面发起系统确认框
+                launch {
+                    viewModel.systemConfirm.collectLatest { items ->
+                        if (items != null) viewModel.consumeSystemConfirm()?.let { startSystemDelete(it) }
+                    }
+                }
             }
         }
 
@@ -153,7 +202,56 @@ class FoldersActivity : AppCompatActivity() {
         val rows = buildRows(state)
         adapter.submit(rows)
 
+        // ---- 多选态
+        val selectionMode = state.selectedKeys.isNotEmpty()
+        adapter.setSelection(selectionMode, state.selectedKeys)
+        binding.selectionBar.root.visibility = if (selectionMode) View.VISIBLE else View.GONE
+        binding.toolbar.title = if (selectionMode) {
+            getString(R.string.folder_selected_count, state.selectedKeys.size)
+        } else {
+            getString(R.string.folders_title)
+        }
+        // 多选时标题栏的溢出菜单先收起，避免"一边多选一边改排序"
+        binding.toolbar.menu.setGroupVisible(0, !selectionMode)
         binding.toolbar.menu.findItem(R.id.action_show_hidden)?.isChecked = state.showHidden
+        if (selectionMode) {
+            val selectedCards = rows
+                .filterIsInstance<FolderListItem.Card>()
+                .filter { it.key in state.selectedKeys }
+            val hide = FolderSelection.wantsHide(selectedCards)
+            val pin = FolderSelection.wantsPin(selectedCards)
+            binding.selectionBar.actionHide.setText(if (hide) R.string.folder_hide else R.string.folder_unhide)
+            binding.selectionBar.actionPin.setText(if (pin) R.string.folder_pin else R.string.folder_unpin)
+            binding.selectionBar.actionSelectAll.setText(
+                if (state.selectedKeys.containsAll(adapter.selectableKeys())) {
+                    R.string.grid_select_none
+                } else {
+                    R.string.grid_select_all
+                },
+            )
+        }
+
+        // ---- 删除进度
+        val deleting = state.deletingKeys.isNotEmpty()
+        binding.deleteProgressWrap.visibility = if (deleting) View.VISIBLE else View.GONE
+        if (deleting) {
+            binding.deleteProgressText.text =
+                getString(R.string.folder_deleting_progress, state.deleteDone, state.deleteTotal)
+            binding.deleteProgress.max = state.deleteTotal
+            binding.deleteProgress.progress = state.deleteDone
+        } else if (wasDeleting && state.deleteFailures.isEmpty() && !viewModel.handedOffToSystem) {
+            // 整轮删除顺利结束：提示一次（数字保留在 state 里，下一轮开始时才清零）。
+            // 转交了系统确认框的那一轮不提示 —— 用户可能点拒绝，结果由系统那边的回调负责提示
+            Snackbar.make(
+                binding.root,
+                getString(R.string.delete_done, state.deleteDone),
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+        wasDeleting = deleting
+
+        // ---- 没删掉的文件夹：卡片已经回到列表，提示原因并给"重试"
+        if (state.deleteFailures.isNotEmpty()) showDeleteFailures(state.deleteFailures)
 
         val hasRows = rows.isNotEmpty()
         binding.progress.visibility = if (state.loading && !hasRows) View.VISIBLE else View.GONE
@@ -216,10 +314,14 @@ class FoldersActivity : AppCompatActivity() {
             ),
         )
         state.groups.forEach { group ->
-            val groupImages = group.folders.sumOf { it.imageCount }
-            val groupVideos = if (state.showVideos) group.folders.sumOf { it.videoCount } else 0
+            // R1：正在删除的文件夹不渲染（确认删除后卡片立刻消失，不等删完）
+            val visible = group.folders.filter { keyOf(it) !in state.deletingKeys }
+            if (visible.isEmpty()) return@forEach
+            val groupImages = visible.sumOf { it.imageCount }
+            val groupVideos = if (state.showVideos) visible.sumOf { it.videoCount } else 0
             rows.add(
                 FolderListItem.Header(
+                    key = group.volume.volumeId,
                     title = if (groupVideos > 0) {
                         getString(R.string.volume_header_videos, volumeName(group.volume), groupImages, groupVideos)
                     } else {
@@ -228,8 +330,8 @@ class FoldersActivity : AppCompatActivity() {
                     count = groupImages,
                 ),
             )
-            group.folders.forEach { folder ->
-                val key = "${folder.volumeId}/${folder.path}"
+            visible.forEach { folder ->
+                val key = keyOf(folder)
                 val hidden = state.hiddenKeys.contains(key)
                 val pinned = ServiceLocator.sortPrefs.isPinned(key)
                 val name = folder.displayName.ifBlank { getString(R.string.folder_root) }
@@ -257,6 +359,9 @@ class FoldersActivity : AppCompatActivity() {
         }
         return rows
     }
+
+    private fun keyOf(folder: FolderIndexEntity): String =
+        "${folder.volumeId}/${folder.path}"
 
     private fun volumeName(volume: VolumeEntity): String =
         if (volume.isRemovable) {
@@ -297,39 +402,63 @@ class FoldersActivity : AppCompatActivity() {
         )
     }
 
-    // ------------------------------------------------------------------ P0 补救：文件夹长按菜单
+    // ------------------------------------------------------------------ R1：多选
 
-    /**
-     * R-02 / F7：长按文件夹的菜单。
-     *
-     * 三个动作都只改"展示口径"或走统一的删除引擎：
-     * - 隐藏：写 hidden_folder，默认立刻从列表消失（原版就是这个行为）
-     * - 置顶：写 SortPrefs，排在同卷最前
-     * - 删除整个文件夹：先确认，再把整个目录的项交给 DeleteEngine（走设置的删除方式）
-     */
-    private fun showFolderMenu(card: FolderListItem.Card, anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, MENU_HIDE, 0, if (card.hidden) R.string.folder_unhide else R.string.folder_hide)
-        popup.menu.add(0, MENU_PIN, 1, if (card.pinned) R.string.folder_unpin else R.string.folder_pin)
-        popup.menu.add(0, MENU_DELETE, 2, R.string.folder_delete)
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                MENU_HIDE -> viewModel.setFolderHidden(card.volumeId, card.path, !card.hidden)
-                MENU_PIN -> viewModel.setPinned(card.volumeId, card.path, !card.pinned)
-                MENU_DELETE -> confirmDeleteFolder(card)
-            }
-            true
+    private fun isSelecting(): Boolean = viewModel.state.value.selectedKeys.isNotEmpty()
+
+    /** 多选态下单击切换选中；平时单击进网格页。"全部照片"在多选态下不可选，点了没反应 */
+    private fun onCardClicked(card: FolderListItem.Card) {
+        if (!isSelecting()) {
+            openGrid(card)
+            return
         }
-        popup.show()
+        if (card.allPhotos) return
+        viewModel.toggleSelected(card.key, adapter.selectableKeys())
     }
 
-    private fun confirmDeleteFolder(card: FolderListItem.Card) {
-        val total = card.count + if (ServiceLocator.viewPrefs.showVideos) card.videoCount else 0
+    /** 长按：进入多选并选中这张；已经是多选态则切换选中 */
+    private fun onCardLongClicked(card: FolderListItem.Card) {
+        if (card.allPhotos) return
+        viewModel.toggleSelected(card.key, adapter.selectableKeys())
+    }
+
+    private fun selectedCards(): List<FolderListItem.Card> {
+        val selected = viewModel.state.value.selectedKeys
+        if (selected.isEmpty()) return emptyList()
+        return adapter.currentCards().filter { it.key in selected }
+    }
+
+    /** 隐藏按钮：所选里有未隐藏的就隐藏，全部已隐藏则取消隐藏 */
+    private fun applyHideOrUnhide() {
+        val cards = selectedCards()
+        if (cards.isEmpty()) return
+        viewModel.setFoldersHidden(cards, FolderSelection.wantsHide(cards))
+    }
+
+    /** 置顶按钮：逻辑与隐藏相同 */
+    private fun applyPinOrUnpin() {
+        val cards = selectedCards()
+        if (cards.isEmpty()) return
+        viewModel.setFoldersPinned(cards, FolderSelection.wantsPin(cards))
+    }
+
+    /** 二次确认（危险操作，按钮红色）：N 个文件夹、共 X 张图片、Y 个视频 */
+    private fun confirmDeleteSelected() {
+        val cards = selectedCards()
+        if (cards.isEmpty()) return
+        val targets = FolderSelection.targetsOf(viewModel.state.value.selectedKeys, cards)
+        val (images, videos) = FolderSelection.deleteTotals(targets, ServiceLocator.viewPrefs.showVideos)
+
+        // 回收站提示只在"开了回收站、且所选全在内置存储"时成立：卡上的文件默认不进回收站
+        val recoverable = ServiceLocator.deletePrefs.mode == DeleteMode.TRASH && cards.all { !it.isRemovable }
+        val message = getString(R.string.folder_delete_multi_message, targets.size, images, videos) + "\n" +
+            getString(if (recoverable) R.string.folder_delete_trash_hint else R.string.folder_delete_irreversible)
+
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.folder_delete_title, card.title))
-            .setMessage(getString(R.string.folder_delete_message, total))
+            .setTitle(getString(R.string.folder_delete_multi_title, targets.size))
+            .setMessage(message)
             .setNegativeButton(R.string.delete_cancel, null)
-            .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> deleteFolder(card) }
+            .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> viewModel.deleteFolders(targets) }
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
@@ -337,32 +466,49 @@ class FoldersActivity : AppCompatActivity() {
         )
     }
 
-    private fun deleteFolder(card: FolderListItem.Card) {
-        lifecycleScope.launch {
-            val items = ServiceLocator.gridRepository.collectFolderItems(card.volumeId, card.path)
-            if (items.isEmpty()) {
-                Toast.makeText(this@FoldersActivity, R.string.folder_delete_empty, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val outcome = ServiceLocator.deleteEngine.delete(items, ServiceLocator.deletePrefs.mode)
-            if (outcome.removed.isNotEmpty()) {
-                ServiceLocator.repository.refresh()
-                Snackbar.make(
-                    binding.root,
-                    getString(R.string.delete_done, outcome.removed.size),
-                    Snackbar.LENGTH_SHORT,
-                ).show()
-            }
-            if (outcome.needsConfirm.isNotEmpty()) startSystemDelete(outcome.needsConfirm)
-            if (outcome.failures.isNotEmpty()) {
-                Snackbar.make(
-                    binding.root,
-                    getString(R.string.delete_failed, outcome.failures.size, ""),
-                    Snackbar.LENGTH_LONG,
-                ).show()
-            }
+    /** 没删掉的文件夹：提示原因并提供"重试"（只重试这些，不动别的） */
+    private fun showDeleteFailures(failures: List<FolderDeleteFailure>) {
+        viewModel.clearDeleteFailures()
+        val first = failures.first()
+        val text = if (failures.size == 1) {
+            getString(R.string.folder_delete_failed, folderLabel(first.key), reasonText(first.reason))
+        } else {
+            getString(R.string.folder_delete_failed_multi, failures.size, reasonText(first.reason))
         }
+        Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG)
+            .setAction(R.string.delete_retry) {
+                val targets = failures.map { failure ->
+                    val card = adapter.findCard(failure.key)
+                    FolderTarget(
+                        key = failure.key,
+                        volumeId = failure.volumeId,
+                        path = failure.path,
+                        imageCount = card?.count ?: 0,
+                        videoCount = card?.videoCount ?: 0,
+                    )
+                }
+                viewModel.deleteFolders(targets)
+            }
+            .show()
     }
+
+    private fun folderLabel(key: String): String =
+        key.substringAfterLast('/').ifBlank { getString(R.string.folder_root) }
+
+    private fun reasonText(reason: DeleteFailureReason): String = getString(
+        when (reason) {
+            DeleteFailureReason.NO_PERMISSION -> R.string.delete_reason_no_permission
+            DeleteFailureReason.READ_ONLY -> R.string.delete_reason_read_only
+            DeleteFailureReason.UNMOUNTED -> R.string.delete_reason_unmounted
+            DeleteFailureReason.OCCUPIED -> R.string.delete_reason_occupied
+            DeleteFailureReason.ROM_BLOCKED -> R.string.delete_reason_rom
+            DeleteFailureReason.NO_SOURCE -> R.string.delete_reason_no_source
+            DeleteFailureReason.UNVERIFIED -> R.string.delete_reason_unverified
+            DeleteFailureReason.UNKNOWN -> R.string.delete_reason_unknown
+        },
+    )
+
+    // ------------------------------------------------------------------ 系统确认框（没有全盘权限时）
 
     /** 没有全盘权限：整目录删除会落到系统确认框，每批 200 个 URI 依次弹 */
     private fun startSystemDelete(items: List<DeleteItem>) {
@@ -386,6 +532,11 @@ class FoldersActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 每批系统确认框返回。全部批次结束后刷新一次：
+     * 用户取消 → 卡片在删除流程里已经放回列表，这里只做刷新；
+     * 用户确认 → 按实际删除结果刷新并提示。
+     */
     private fun onSystemBatchFinished(confirmed: Boolean) {
         if (confirmed) systemConfirmed += currentBatchSize
         val next = systemQueue.removeFirstOrNull()
@@ -462,9 +613,7 @@ class FoldersActivity : AppCompatActivity() {
         private const val ITEM_MARGIN_DP = 4
         private const val ALL_PHOTOS_COVER_DP = 96
 
-        // PopupMenu 自造 item id：不建 menu XML，三个动作不值得单开资源
-        private const val MENU_HIDE = 1
-        private const val MENU_PIN = 2
-        private const val MENU_DELETE = 3
+        /** R1：被删卡片的渐隐时长 */
+        private const val REMOVE_ANIM_MS = 200L
     }
 }

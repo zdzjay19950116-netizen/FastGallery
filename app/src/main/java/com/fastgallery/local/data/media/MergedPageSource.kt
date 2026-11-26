@@ -32,8 +32,9 @@ class MergedPageSource(private val sources: List<MediaPageSource>) : MediaPageSo
             sources.map { source -> async { source.loadPage(after, limit) } }.awaitAll()
         }
         val cursors = IntArray(pages.size)
-        val out = ArrayList<MediaItem>(limit)
-        val emitted = HashSet<String>(limit * 2)
+        val out = ArrayList<MediaItem>(preallocCapacity(limit))
+        // 上限同时挡住 limit * 2 的整数溢出（Int.MAX_VALUE * 2 是负数，HashSet 会直接抛异常）
+        val emitted = HashSet<String>(preallocCapacity(limit) * 2)
         while (out.size < limit) {
             var best = -1
             for (index in pages.indices) {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- R1 多选：未选中的勾选圆圈（半透明深底 + 白描边，亮封面上也看得见） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/selection_scrim" />
+    <stroke
+        android:width="2dp"
+        android:color="#FFFFFF" />
+</shape>

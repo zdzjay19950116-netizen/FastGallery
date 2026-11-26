@@ -215,11 +215,35 @@ class FolderRepository(
     suspend fun hiddenCount(): Int = withContext(Dispatchers.IO) { db.hiddenFolderDao().count() }
 
     /** 展示口径变了：按库里的索引重排一次，不重新扫盘 */
-    private suspend fun republish() {
+    /** 展示口径变了：按库里的索引重排一次，不重新扫盘 */
+    suspend fun republish() {
         val mounted = withContext(Dispatchers.IO) {
             runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
         }.map { it.id }.toSet()
         publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = true)
+    }
+
+    /** R1：多选批量隐藏 / 取消隐藏。只写一次库、只重发一次快照 */
+    fun setFoldersHidden(targets: List<Pair<String, String>>, hidden: Boolean) {
+        if (targets.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { (volumeId, path) ->
+                    if (hidden) {
+                        db.hiddenFolderDao().upsert(HiddenFolderEntity(volumeId, path))
+                    } else {
+                        db.hiddenFolderDao().delete(volumeId, path)
+                    }
+                }
+            }
+            republish()
+            Lg.i("R1 folders hidden=$hidden count=${targets.size}")
+        }
+    }
+
+    /** R1：置顶写在 SharedPreferences 里（不经过这里），改完后调这个重发一次快照 */
+    fun reloadFromCache() {
+        scope.launch { republish() }
     }
 
     // ------------------------------------------------------------------ 全量刷新
@@ -326,7 +350,7 @@ class FolderRepository(
         val volumes = db.volumeDao().all()
         val rows = db.folderIndexDao().all()
         val hidden = db.hiddenFolderDao().all()
-        return buildSnapshot(volumes, rows, hidden, mountedIds)
+        return buildSnapshot(volumes, rows, hidden, mountedIds, _state.value.deletingKeys)
     }
 
     private fun buildSnapshot(
@@ -334,13 +358,17 @@ class FolderRepository(
         rows: List<FolderIndexEntity>,
         hiddenRows: List<HiddenFolderEntity>,
         mountedIds: Set<String>,
+        deletingKeys: Set<String> = emptySet(),
     ): Snapshot {
         val hiddenKeys = hiddenRows.mapTo(HashSet(hiddenRows.size)) { "${it.volumeId}/${it.path}" }
+        // R1：正在删除的目录不参与渲染。删除期间 MediaStore 会触发防抖刷新，
+        // 不挡住的话"删了一半"的目录会带着剩余张数重新冒出来
+        val visibleRows = excludeDeleting(rows, deletingKeys)
         val groups = volumes
             .filter { it.volumeId in mountedIds }
             .sortedWith(compareBy({ if (it.isRemovable) 1 else 0 }, { it.volumeId }))
             .mapNotNull { volume ->
-                val folders = rows
+                val folders = visibleRows
                     .filter { it.volumeId == volume.volumeId }
                     // §5.1：只有视频的目录默认不显示；开关打开后才进列表（不重扫库，只重算展示）
                     .filter { it.imageCount > 0 || (prefs.showVideoFolders && it.videoCount > 0) }
@@ -386,6 +414,8 @@ class FolderRepository(
     }
 
     private fun publish(snapshot: Snapshot, fromCache: Boolean) {
+        // R1：多选与删除中的状态不来自快照，发布新快照时原样带过去
+        val previous = _state.value
         _state.value = FoldersUiState(
             groups = snapshot.groups,
             totalImages = snapshot.totalImages,
@@ -403,7 +433,91 @@ class FolderRepository(
             hiddenKeys = snapshot.hiddenKeys,
             folderSort = sortPrefs.folderSort,
             folderAsc = sortPrefs.folderAsc,
+            selectedKeys = previous.selectedKeys,
+            deletingKeys = previous.deletingKeys,
+            deleteDone = previous.deleteDone,
+            deleteTotal = previous.deleteTotal,
+            deleteFailures = previous.deleteFailures,
         )
+    }
+
+    // ------------------------------------------------------------------ R1：多选与批量删除
+
+    /** 多选态只存集合：怎么算由 UI 决定（"全部照片"不可选、单击切换都在那里） */
+    fun setSelected(keys: Set<String>) {
+        if (_state.value.selectedKeys == keys) return
+        _state.value = _state.value.copy(selectedKeys = keys)
+    }
+
+    fun clearSelection() = setSelected(emptySet())
+
+    /**
+     * 确认删除的那一刻调用：被选的文件夹立刻进 deletingKeys（列表不再渲染它们，卡片渐隐），
+     * 并按缓存重发一次快照，让卷标题张数、"全部照片"的总数与封面同步把它们排除。
+     */
+    fun markDeleting(keys: Set<String>, totalItems: Int) {
+        if (keys.isEmpty()) return
+        _state.value = _state.value.copy(
+            selectedKeys = emptySet(),
+            deletingKeys = keys,
+            deleteDone = 0,
+            deleteTotal = totalItems,
+            deleteFailures = emptyList(),
+        )
+        scope.launch { republish() }
+    }
+
+    /** 删除进度。每 [PROGRESS_STEP] 项才发布一次，几千张也不会每删一张就刷一遍界面 */
+    fun updateDeleteProgress(done: Int) {
+        val current = _state.value
+        if (current.deletingKeys.isEmpty()) return
+        val clamped = done.coerceIn(0, current.deleteTotal)
+        if (clamped == current.deleteDone) return
+        if (clamped < current.deleteTotal && clamped - current.deleteDone < PROGRESS_STEP) return
+        _state.value = current.copy(deleteDone = clamped)
+    }
+
+    /** 一个文件夹删干净了：马上删掉索引行，下次冷启动不会先闪出它（不用等全量重扫） */
+    suspend fun onFolderDeleted(volumeId: String, path: String) {
+        withContext(Dispatchers.IO) {
+            runCatching { db.folderIndexDao().deletePaths(volumeId, listOf(path)) }
+                .onFailure { Lg.w("R1 index row delete failed volume=$volumeId path=$path ${it.message}") }
+        }
+    }
+
+    /** 一个文件夹没删掉：从 deletingKeys 移除（卡片回到列表），并记下原因等 UI 提示 */
+    fun onFolderDeleteFailed(failure: FolderDeleteFailure) {
+        if (restoreFolders(setOf(failure.key))) {
+            _state.value = _state.value.copy(deleteFailures = _state.value.deleteFailures + failure)
+        }
+    }
+
+    /**
+     * 把文件夹放回列表（不算失败、不提示）。用于"要走系统确认框"的情形：
+     * 确认框由 Activity 发起，用户取消时卡片本来就已经回来了。
+     * 返回 true 表示确实有 key 被移出了 deletingKeys。
+     */
+    fun restoreFolders(keys: Set<String>): Boolean {
+        val current = _state.value
+        val removed = keys.intersect(current.deletingKeys)
+        if (removed.isEmpty()) return false
+        _state.value = current.copy(deletingKeys = current.deletingKeys - removed)
+        // markDeleting 发过的快照里已经没有它们了，按缓存重发一次让它们回来
+        scope.launch { republish() }
+        return true
+    }
+
+    /** 整轮删除结束：清掉 deleting 状态并做一次普通刷新，把实际结果对齐 */
+    fun finishDelete() {
+        if (_state.value.deletingKeys.isEmpty()) return
+        _state.value = _state.value.copy(deletingKeys = emptySet())
+        refresh()
+    }
+
+    /** UI 提示完（或点了重试）后调用，同一条失败不重复提示 */
+    fun clearDeleteFailures() {
+        if (_state.value.deleteFailures.isEmpty()) return
+        _state.value = _state.value.copy(deleteFailures = emptyList())
     }
 
     // ------------------------------------------------------------------ 变更监听
@@ -539,5 +653,17 @@ class FolderRepository(
 
         /** ACTION_MEDIA_MOUNTED 附带的 StorageVolume 是隐藏常量，只能写字面量 */
         private const val EXTRA_STORAGE_VOLUME = "android.os.storage.extra.STORAGE_VOLUME"
+
+        /** R1：删除进度的发布粒度（项） */
+        private const val PROGRESS_STEP = 8
     }
+}
+
+/** R1：正在删除的目录不参与渲染 —— 列表、卷标题张数、"全部照片"的总数与封面都不算它们 */
+internal fun excludeDeleting(
+    rows: List<FolderIndexEntity>,
+    deletingKeys: Set<String>,
+): List<FolderIndexEntity> {
+    if (deletingKeys.isEmpty()) return rows
+    return rows.filter { "${it.volumeId}/${it.path}" !in deletingKeys }
 }
