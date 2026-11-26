@@ -28,7 +28,10 @@ data class MediaItem(
 /**
  * 角标判定。只看扩展名 + MIME，不去嗅探文件头：
  * 网格滚动时每项都读 16 字节会让万张图变成万次 IO，得不偿失。
- * APNG 与普通 PNG 无法只靠名字区分，因此不标（宁可少标，不要错标）。
+ *
+ * P0 补救（R-06）：这里**只**返回 GIF —— 它是唯一能靠名字确定"一定会动"的格式。
+ * 静态 WebP / AVIF / HEIC 不再标（原版也不标）；动图 WebP / 动图 AVIF / APNG 由
+ * [com.fastgallery.local.image.AnimatedBadges] 读文件头后补上角标。
  */
 object MediaBadges {
 
@@ -36,12 +39,7 @@ object MediaBadges {
         val extension = name.substringAfterLast('.', "").lowercase()
         return when {
             extension == "gif" -> "GIF"
-            extension == "webp" -> "WEBP"
-            extension == "avif" -> "AVIF"
-            extension == "heic" || extension == "heif" -> "HEIC"
             mimeType == "image/gif" -> "GIF"
-            mimeType == "image/webp" -> "WEBP"
-            mimeType == "image/avif" -> "AVIF"
             else -> null
         }
     }

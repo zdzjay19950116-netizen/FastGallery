@@ -1,10 +1,14 @@
 package com.fastgallery.local.ui.grid
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.RadioGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
@@ -25,6 +29,7 @@ import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.data.media.MediaItem
+import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.databinding.ActivityGridBinding
 import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
@@ -34,6 +39,7 @@ import com.fastgallery.local.media.VideoLauncher
 import com.fastgallery.local.ui.trash.TrashActivity
 import com.fastgallery.local.ui.viewer.ViewerActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -55,6 +61,7 @@ class GridActivity : AppCompatActivity() {
         GridViewModel.factory(
             repository = ServiceLocator.gridRepository,
             prefs = ServiceLocator.viewPrefs,
+            sortPrefs = ServiceLocator.sortPrefs,
             volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
             folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
             allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
@@ -84,6 +91,24 @@ class GridActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ P6 删除状态
 
     private var deleting = false
+
+    /** R-05：渐隐动画进行中，忽略点击，避免动画对象被复用 */
+    private var removingAnim = false
+
+    /** R-01：正在"拉完整目录再全选" */
+    private var selectAllLoading = false
+
+    /** 查看器是带结果回来的：在查看器里删了图，网格要按 ref 摘掉（R-03） */
+    private val viewerLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            reopenedFromViewer = true
+            if (result.resultCode == Activity.RESULT_OK) {
+                val refs = result.data?.getStringArrayListExtra(ViewerActivity.EXTRA_DELETED_REFS)
+                if (!refs.isNullOrEmpty()) {
+                    applyRemoved(refs.toHashSet())
+                }
+            }
+        }
 
     /** 系统确认框的批次队列：每批 ≤200（§9.2），逐批弹，用户取消就整条停下 */
     private data class SystemBatch(val request: IntentSenderRequest, val items: List<DeleteItem>)
@@ -128,6 +153,7 @@ class GridActivity : AppCompatActivity() {
 
         adapter = GridAdapter(
             loader = ServiceLocator.thumbnailLoader,
+            badges = ServiceLocator.animatedBadges,
             onItemClick = { position -> onItemTap(position) },
         )
         binding.recycler.adapter = adapter
@@ -177,6 +203,10 @@ class GridActivity : AppCompatActivity() {
         binding.toolbar.menu.findItem(R.id.action_show_videos).isChecked = viewModel.showVideos
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_sort -> {
+                    showSortDialog()
+                    true
+                }
                 R.id.action_show_videos -> {
                     item.isChecked = !item.isChecked
                     val enabled = item.isChecked
@@ -316,6 +346,7 @@ class GridActivity : AppCompatActivity() {
             // 多选态下把溢出菜单收起来，否则和"全选"挤在同一个角落
             binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = false
             binding.toolbar.menu.findItem(R.id.action_trash)?.isVisible = false
+            binding.toolbar.menu.findItem(R.id.action_sort)?.isVisible = false
             // 删除按钮放在下半屏，单手够得到（§11.5）
             binding.deleteBar.visibility = View.VISIBLE
             binding.deleteSelected.isEnabled = adapter.selectedCount() > 0 && !deleting
@@ -326,6 +357,7 @@ class GridActivity : AppCompatActivity() {
             binding.selectAll.visibility = View.GONE
             binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = true
             binding.toolbar.menu.findItem(R.id.action_trash)?.isVisible = true
+            binding.toolbar.menu.findItem(R.id.action_sort)?.isVisible = true
             binding.deleteBar.visibility = View.GONE
         }
     }
@@ -333,6 +365,7 @@ class GridActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ 交互
 
     private fun onItemTap(position: Int) {
+        if (removingAnim) return
         if (adapter.selectionMode) {
             adapter.toggle(position)
             syncSelectionUi()
@@ -346,7 +379,7 @@ class GridActivity : AppCompatActivity() {
         }
         // 数据源口径跟网格页一致：带"全部照片"标记和当前卷/目录，查看器自己再开一条同样的分页源
         reopenedFromViewer = true
-        startActivity(
+        viewerLauncher.launch(
             ViewerActivity.intent(
                 context = this,
                 volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
@@ -363,8 +396,62 @@ class GridActivity : AppCompatActivity() {
     }
 
     private fun toggleSelectAll() {
-        adapter.toggleSelectAll()
-        syncSelectionUi()
+        if (selectAllLoading) return
+        // 再按一次取消全选（选够了就退回"未选"）
+        if (adapter.selectedCount() >= adapter.itemCount && adapter.itemCount > 0) {
+            adapter.clearSelection()
+            syncSelectionUi()
+            return
+        }
+        if (viewModel.state.value.endReached) {
+            adapter.toggleSelectAll()
+            syncSelectionUi()
+            return
+        }
+        // R-01：还没翻到底就先把整个目录拉完，再一次性选中（不然只会选到已加载的 200 条）
+        selectAllLoading = true
+        binding.selectAll.isEnabled = false
+        binding.selectAll.text = getString(R.string.grid_select_all_loading)
+        lifecycleScope.launch {
+            val complete = viewModel.loadAll()
+            selectAllLoading = false
+            binding.selectAll.isEnabled = true
+            adapter.selectAllLoaded()
+            syncSelectionUi()
+            if (!complete) {
+                Toast.makeText(
+                    this@GridActivity,
+                    getString(R.string.grid_select_all_failed, adapter.selectedCount()),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    /** R-04：排序对话框。文件夹页与这里共用同一个布局，只换第三个选项的文案（张数 / 大小）。 */
+    private fun showSortDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_sort, null)
+        val group = view.findViewById<RadioGroup>(R.id.sortGroup)
+        val ascSwitch = view.findViewById<MaterialSwitch>(R.id.sortAsc)
+        ascSwitch.isChecked = viewModel.sortAscending
+        when (viewModel.sortKey) {
+            SortKey.NAME -> group.check(R.id.radioName)
+            SortKey.SIZE, SortKey.COUNT -> group.check(R.id.radioSize)
+            SortKey.TIME -> group.check(R.id.radioTime)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sort_title)
+            .setView(view)
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.sort_apply) { _, _ ->
+                val key = when (group.checkedRadioButtonId) {
+                    R.id.radioName -> SortKey.NAME
+                    R.id.radioSize -> SortKey.SIZE
+                    else -> SortKey.TIME
+                }
+                reloadKeepingPosition { viewModel.setSort(key, ascSwitch.isChecked) }
+            }
+            .show()
     }
 
     private fun exitSelection() {
@@ -375,7 +462,7 @@ class GridActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ P6 删除
 
     private fun onDeleteClick() {
-        if (deleting) return
+        if (deleting || removingAnim) return
         val selected = adapter.selectedItems()
         if (selected.isEmpty()) return
         val items = selected.map { it.toDeleteItem() }
@@ -433,9 +520,51 @@ class GridActivity : AppCompatActivity() {
         }
     }
 
-    /** 删完立刻从列表里摘掉：Adapter 局部删除 + ViewModel 同步 + 文件夹计数刷新（§9.3 第 4 条） */
+    /**
+     * 删完从列表里摘掉（§9.3 第 4 条）。
+     *
+     * R-05：先把当前可见的目标项 200ms 渐隐掉，再局部移除 —— 原版就是这个手感，
+     * 直接 notifyItemRangeRemoved 会让图"啪"一下跳走，看着像闪屏。
+     * 可见目标超过一屏（>60 个）时不做动画：动画只会拖慢收尾。
+     */
     private fun applyRemoved(refs: Set<String>) {
         if (refs.isEmpty()) return
+        val targets = visibleViewsFor(refs)
+        if (targets.isEmpty() || targets.size > MAX_FADE_VIEWS) {
+            applyRemovedNow(refs)
+            return
+        }
+        removingAnim = true
+        binding.deleteSelected.isEnabled = false
+        val animator = ValueAnimator.ofFloat(1f, 0f).setDuration(FADE_MS)
+        animator.addUpdateListener { animation ->
+            val alpha = animation.animatedValue as Float
+            targets.forEach { it.alpha = alpha }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                // 目标项马上要被移除，复用前由 Adapter.onBind 复位 alpha；这里先还原以免动画残留
+                targets.forEach { it.alpha = 1f }
+                removingAnim = false
+                applyRemovedNow(refs)
+            }
+        })
+        animator.start()
+    }
+
+    private fun visibleViewsFor(refs: Set<String>): List<View> {
+        val views = ArrayList<View>(refs.size)
+        for (index in 0 until binding.recycler.childCount) {
+            val child = binding.recycler.getChildAt(index)
+            val position = binding.recycler.getChildAdapterPosition(child)
+            if (position == RecyclerView.NO_POSITION) continue
+            val item = adapter.itemOrNull(position) ?: continue
+            if (refs.contains(item.ref)) views.add(child)
+        }
+        return views
+    }
+
+    private fun applyRemovedNow(refs: Set<String>) {
         val removed = adapter.removeRefs(refs)
         totalCount = (totalCount - removed.images).coerceAtLeast(0)
         totalVideoCount = (totalVideoCount - removed.videos).coerceAtLeast(0)
@@ -621,11 +750,16 @@ class GridActivity : AppCompatActivity() {
         /** P5：该目录的视频数（只用于副标题"x 张 · y 视频"，视频开关关掉时不显示） */
         const val EXTRA_VIDEO_COUNT = "video_count"
 
-        private const val PREFS_NAME = "grid_prefs"
-        private const val KEY_SPAN = "span"
-        private const val DEFAULT_SPAN = 4
+        // 列数偏好：Settings 也要读写同一个文件，所以这三个不再是 private（P0 补救 R-07）
+        const val PREFS_NAME = "grid_prefs"
+        const val KEY_SPAN = "span"
+        const val DEFAULT_SPAN = 4
         private const val PAGE_TRIGGER = 20
         private const val IDLE_RELOAD_MS = 150L
+
+        /** R-05：删除前渐隐时长；超过这么多可见项就不做动画 */
+        private const val FADE_MS = 200L
+        private const val MAX_FADE_VIEWS = 60
         private const val ITEM_GAP_DP = 1
         private const val STATE_FIRST_POSITION = "state_first_position"
         private const val STATE_FIRST_OFFSET = "state_first_offset"

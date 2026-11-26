@@ -360,3 +360,42 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 1. P7 顺序建议：R-01 全选 → R-02 隐藏/整目录删除 → R-04 排序 → R-03 查看器删除 → R-07 设置页 → R-08 补录 C 级行
 2. R-08 补录时优先换 API 28 x86 或真机：API 29 上原版每次启动弹"专为旧版 Android 打造"、打开相册偶发 ANR（`assets/daemon` 起不来）
 3. `fgref` AVD 和 API 29 x86 镜像留着补录用，用完可删
+
+---
+
+## P0 补救实施：R-01~R-07 落地（2026-11-26）
+
+**口径**：用户决定 **P7 本次不做**（不跑 ROM 兼容矩阵、不接 4 台真机、不做性能收口），只把 P0 规格表第 6 节标 S1/S2 的补救项直接改到代码里。R-08（补录 C 级行）、R-09（日期分组开关）留空。
+
+### 改了什么
+
+| 项 | 落地内容 |
+|---|---|
+| R-01 全选=整目录 | `GridViewModel.loadAll()` 循环 `loadNextPage` 到 `endReached`（200 页安全阀）；`GridActivity.toggleSelectAll()` 未到底时按钮显示"正在加载全部…"并禁用，拉完再选；`GridAdapter.selectAllLoaded()` |
+| R-02 文件夹长按菜单 | 长按弹 `PopupMenu`：隐藏/取消隐藏、置顶/取消置顶、删除整个文件夹；Room v3 新增 `hidden_folder(volumeId,path,createdAt)` + `MIGRATION_2_3`；`FolderRepository.setFolderHidden/setShowHidden/setPinned`，标题加"· 已隐藏/· 已置顶"后缀，隐藏项排到列表末尾；删整目录 = 取全目录项走 P6 系统确认框队列 |
+| R-03 查看器删除 | 查看器顶栏加删除按钮 → 自家确认框"删除这张？" → 系统 MediaStore 确认 → 回网格带 `EXTRA_DELETED_REFS`，走 P6 同一套删除管线 |
+| R-04 排序 | 新 `SortPrefs`（folder/grid 的 key+升降序、show_hidden、pinned_folders）；网格支持 时间/名称/大小，非默认组合走 `drain()` 全量 + `SnapshotPageSource` 内存排序；文件夹支持 时间/名称/张数；`dialog_sort.xml` 复用同一个排序对话框 |
+| R-05 删除渐隐 | 可见目标项先 200ms alpha 1→0 再真正移除，`MAX_FADE_VIEWS=60` 超量跳过，`onBind` 复位 alpha，渐隐期间屏蔽点击 |
+| R-06 角标只标动图 | `MediaBadges.of` 只认 GIF；新增 `AnimatedBadges` 读 webp/avif/png 文件头（复用 `AnimatedSource.kindOf`，512 条缓存）异步补角标 |
+| R-07 设置页扩组 | 新增"浏览"组（默认列数 2–6、显示视频、只显示视频文件夹、文件夹/网格排序）与"隐藏文件夹"组（显示隐藏开关、已隐藏数量、说明文案） |
+
+顺带修的单元测试：`badge_onlyForKnownFormats` 断言旧行为，改名 `badge_onlyForAnimatedFormats` 并按 R20 改成"只有 GIF 有角标"。
+
+### 验证（emulator-5554 / API 36，DB 2→3 迁移日志正常）
+
+- 首屏正常，DB 迁移 `db migrated 2 -> 3 (hidden_folder)`；新增截图 `docs/screen/fix-01..fix-11`
+- 文件夹长按 → 三项菜单（fix-02）；置顶 → 卡片上移 + "根目录 · 已置顶"（fix-03）；隐藏 → 卡片消失、总视频数 7→5（fix-05）；⋮"显示隐藏文件夹" → "Trip · 已隐藏"排到末位（fix-06）
+- 排序对话框（时间/名称/大小/升序/取消/应用，fix-08）；选"名称"后 `sort_prefs` 落库 `grid_sort=NAME`、`grid_asc=false`，4003 张整目录重排 ~4s（含 UI 与截图开销）
+- 全选：Camera 4003 张点全选 → "已选 4003 项 / 取消全选"，约 3.2s 拉完（fix-10）
+- 查看器删除：确认框 → 系统放行 → 回网格 4003→4002，日志 `P6 delete ms=171 removed=1` + `grid dropRefs left=4002`，两者间隔 309ms ≈ 200ms 渐隐 + 收尾，说明渐隐路径确实跑了（fix-11）
+
+### 没验到的
+
+- R-06 只在单测层面验了规则（GIF 有角标、静态 webp/avif/heic 无角标）。设备上没验到异步补角标：往 `/sdcard/DCIM/ZZBadge` 推了 `anim_webp.webp`/`anim_apng.png`/`static_heic.heic` 并 `scan_file`，MediaStore 没收录，文件夹页没出现这个目录。
+- R-04 的"全部照片"万级目录在名称/大小排序时是整表 drain 后内存排序，首次切换有秒级等待（`DRAIN_CAP=40000` 安全阀），未做性能收口（P7 范围，按用户要求跳过）。
+
+### 下一步
+
+1. R-08 / R-09 仍是未闭合项（`docs/行为规格表.md` §8 有记）
+2. P7 的 ROM 兼容、真机矩阵、性能收口本次不做；真要用起来前至少在一台真机上过一遍上述 7 项
+

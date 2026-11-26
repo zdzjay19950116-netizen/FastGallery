@@ -1,12 +1,19 @@
 package com.fastgallery.local.ui.viewer
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,9 +30,12 @@ import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ActivityViewerBinding
+import com.fastgallery.local.delete.DeleteItem
+import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.ViewerImageLoader
 import com.fastgallery.local.media.VideoLauncher
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -53,6 +63,7 @@ class ViewerActivity : AppCompatActivity() {
     private val viewModel: ViewerViewModel by viewModels {
         ViewerViewModel.factory(
             repository = ServiceLocator.gridRepository,
+            sortPrefs = ServiceLocator.sortPrefs,
             volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
             folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
             allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
@@ -66,6 +77,18 @@ class ViewerActivity : AppCompatActivity() {
 
     /** P5：拉起过外部播放器，回来要重绑当前页（文件可能被播放器删了） */
     private var openedExternal = false
+
+    // ---------------- P0 补救 R-03：查看器内删除
+    private var deleting = false
+    private var pendingRefs: List<String> = emptyList()
+
+    private val systemDeleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            if (result.resultCode == RESULT_OK && pendingRefs.isNotEmpty()) {
+                deliverAndFinish(pendingRefs)
+            }
+            pendingRefs = emptyList()
+        }
 
     override fun onResume() {
         super.onResume()
@@ -129,6 +152,7 @@ class ViewerActivity : AppCompatActivity() {
 
         binding.back.setOnClickListener { finishViewer() }
         binding.animButton.setOnClickListener { toggleAnimation() }
+        binding.delete.setOnClickListener { onDeleteClick() }
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -256,6 +280,92 @@ class ViewerActivity : AppCompatActivity() {
         refreshBars()
     }
 
+    // ------------------------------------------------------------------ P0 补救 R-03：删除当前这张
+
+    /**
+     * 查看器里的删除：确认 → DeleteEngine（三种模式沿用设置）→ 关掉查看器并把删掉的 ref 交给网格。
+     *
+     * 为什么删完直接退出：查看器只加载了当前页附近几十张，删掉后自己重排页码容易和网格口径错开；
+     * 交给网格按 ref 摘项，位置和信息都以网格为准（规格表 R-03 的验收口径也是这样写的）。
+     */
+    private fun onDeleteClick() {
+        if (deleting) return
+        val item = adapter.item(currentPosition) ?: return
+        val mode = ServiceLocator.deletePrefs.mode
+        if (mode == DeleteMode.CONFIRM) {
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.viewer_delete_title)
+                .setMessage(R.string.viewer_delete_message)
+                .setNegativeButton(R.string.delete_cancel, null)
+                .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> performDelete(item, mode) }
+                .create()
+            dialog.show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
+                ContextCompat.getColor(this, R.color.delete_red),
+            )
+        } else {
+            performDelete(item, mode)
+        }
+    }
+
+    private fun performDelete(item: MediaItem, mode: DeleteMode) {
+        if (deleting) return
+        deleting = true
+        binding.delete.isEnabled = false
+        lifecycleScope.launch {
+            val deleteItem = item.toDeleteItem()
+            val outcome = ServiceLocator.deleteEngine.delete(listOf(deleteItem), mode)
+            deleting = false
+            binding.delete.isEnabled = true
+            when {
+                outcome.removed.isNotEmpty() -> deliverAndFinish(outcome.removed.map { it.ref })
+                outcome.needsConfirm.isNotEmpty() -> startSystemConfirm(outcome.needsConfirm)
+                outcome.failures.isNotEmpty() -> {
+                    val reason = outcome.failures.first().reason
+                    Toast.makeText(
+                        this@ViewerActivity,
+                        getString(R.string.viewer_delete_failed, reason.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /** 没有全盘权限：走系统的 createDeleteRequest，确认后同样把 ref 交给网格 */
+    private fun startSystemConfirm(items: List<DeleteItem>) {
+        val senders = ServiceLocator.deleteEngine.systemDeleteRequests(items)
+        val sender = senders.firstOrNull()
+        if (sender == null) {
+            Toast.makeText(this, R.string.delete_no_system_request, Toast.LENGTH_LONG).show()
+            return
+        }
+        pendingRefs = items.map { it.ref }
+        runCatching {
+            systemDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }.onFailure {
+            pendingRefs = emptyList()
+            Toast.makeText(this, R.string.delete_no_system_request, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun MediaItem.toDeleteItem(): DeleteItem = DeleteItem(
+        ref = ref,
+        name = name,
+        volumeId = volumeId,
+        isRemovable = isRemovable,
+        isVideo = isVideo,
+    )
+
+    private fun deliverAndFinish(refs: List<String>) {
+        if (refs.isEmpty()) return
+        setResult(
+            RESULT_OK,
+            Intent().putStringArrayListExtra(EXTRA_DELETED_REFS, ArrayList(refs)),
+        )
+        finishViewer()
+    }
+
     private fun applyDragProgress(progress: Float) {
         binding.scrim.alpha = 1f - DRAG_FADE * progress
         binding.topBar.alpha = 1f - progress
@@ -295,6 +405,9 @@ class ViewerActivity : AppCompatActivity() {
         const val EXTRA_ALL_PHOTOS = "all_photos"
         const val EXTRA_POSITION = "position"
         const val EXTRA_TOTAL = "total"
+
+        /** R-03：查看器里删掉的 ref，回传给网格摘项 */
+        const val EXTRA_DELETED_REFS = "deleted_refs"
         private const val STATE_POSITION = "state_position"
         private const val BAR_ANIM_MS = 150L
         private const val DRAG_FADE = 0.55f

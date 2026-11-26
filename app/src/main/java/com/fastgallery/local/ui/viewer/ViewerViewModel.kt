@@ -8,6 +8,7 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaPageSource
+import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.repo.GridRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
  */
 class ViewerViewModel(
     private val repository: GridRepository,
+    private val sortPrefs: SortPrefs,
     private val volumeId: String,
     private val folderPath: String,
     private val allPhotos: Boolean,
@@ -107,7 +109,11 @@ class ViewerViewModel(
     }
 
     private suspend fun openSource(): MediaPageSource =
-        if (allPhotos) repository.allPhotosSource() else repository.folderSource(volumeId, folderPath)
+        if (allPhotos) {
+            repository.allPhotosSource(sortPrefs.gridSort, sortPrefs.gridAsc)
+        } else {
+            repository.folderSource(volumeId, folderPath, sortPrefs.gridSort, sortPrefs.gridAsc)
+        }
 
     override fun onCleared() {
         source?.close()
@@ -119,13 +125,14 @@ class ViewerViewModel(
 
         fun factory(
             repository: GridRepository,
+            sortPrefs: SortPrefs,
             volumeId: String,
             folderPath: String,
             allPhotos: Boolean,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                ViewerViewModel(repository, volumeId, folderPath, allPhotos) as T
+                ViewerViewModel(repository, sortPrefs, volumeId, folderPath, allPhotos) as T
         }
     }
 }

@@ -2,6 +2,7 @@ package com.fastgallery.local.data.repo
 
 import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.VolumeEntity
+import com.fastgallery.local.data.prefs.SortKey
 
 /** 一个卷下面的一组文件夹（文件夹页按卷分组） */
 data class VolumeGroup(
@@ -28,4 +29,12 @@ data class FoldersUiState(
     val lastRefreshAt: Long = 0L,
     val showVideos: Boolean = true,
     val showVideoFolders: Boolean = false,
+    /** P0 补救 R-02：是否正在显示隐藏目录；hiddenCount 是隐藏总数（设置页要显示） */
+    val showHidden: Boolean = false,
+    val hiddenCount: Int = 0,
+    /** P0 补救 R-04：当前文件夹排序口径，菜单勾选状态从这里取 */
+    val folderSort: SortKey = SortKey.TIME,
+    val folderAsc: Boolean = false,
+    /** 当前被隐藏的 (volumeId/path) 集合：卡片要据此显示"已隐藏"标签 */
+    val hiddenKeys: Set<String> = emptySet(),
 )

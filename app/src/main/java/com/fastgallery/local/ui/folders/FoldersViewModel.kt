@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.fastgallery.local.core.ServiceLocator
+import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.repo.FolderRepository
 import com.fastgallery.local.data.repo.FoldersUiState
 import com.fastgallery.local.delete.DeleteEngine
@@ -43,6 +44,18 @@ class FoldersViewModel(
     fun setShowVideoFolders(enabled: Boolean) {
         repository.setShowVideoFolders(enabled)
     }
+
+    // ---------------------------------------------------------- P0 补救（R-02 / R-04）
+
+    fun setShowHidden(enabled: Boolean) = repository.setShowHidden(enabled)
+
+    fun setFolderSort(key: SortKey, ascending: Boolean) = repository.setFolderSort(key, ascending)
+
+    fun setFolderHidden(volumeId: String, path: String, hidden: Boolean) =
+        repository.setFolderHidden(volumeId, path, hidden)
+
+    fun setPinned(volumeId: String, path: String, pinned: Boolean) =
+        repository.setPinned(volumeId, path, pinned)
 
     override fun onCleared() {
         repository.stop()

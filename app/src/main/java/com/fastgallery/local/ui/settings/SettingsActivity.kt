@@ -3,6 +3,9 @@ package com.fastgallery.local.ui.settings
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -14,9 +17,14 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.data.prefs.DeletePrefs
+import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.databinding.ActivitySettingsBinding
+import com.fastgallery.local.ui.grid.GridActivity
+import com.fastgallery.local.ui.grid.GridTouchController
 import com.fastgallery.local.ui.trash.TrashActivity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.launch
 
 /**
@@ -29,6 +37,10 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private val deletePrefs: DeletePrefs get() = ServiceLocator.deletePrefs
+    private val sortPrefs get() = ServiceLocator.sortPrefs
+    private val viewPrefs get() = ServiceLocator.viewPrefs
+
+    private val spanPrefs by lazy { getSharedPreferences(GridActivity.PREFS_NAME, MODE_PRIVATE) }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -67,12 +79,127 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.allFilesButton.setOnClickListener { openAllFilesSettings() }
         binding.version.text = getString(R.string.settings_version, BuildConfig.VERSION_NAME)
+        setupBrowseSection()
+        setupHiddenSection()
     }
 
     override fun onResume() {
         super.onResume()
         syncPermissionRows()
         syncTrashEntry()
+        syncSortRows()
+        syncHiddenCount()
+    }
+
+    // ------------------------------------------------------------------ P0 补救 R-07（浏览 / 隐藏两组）
+
+    private fun setupBrowseSection() {
+        val span = spanPrefs.getInt(GridActivity.KEY_SPAN, GridActivity.DEFAULT_SPAN)
+        binding.spanSeek.progress = span - GridTouchController.MIN_SPAN
+        syncSpanLabel(span)
+        binding.spanSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val value = progress + GridTouchController.MIN_SPAN
+                syncSpanLabel(value)
+                spanPrefs.edit().putInt(GridActivity.KEY_SPAN, value).apply()
+                Lg.i("settings grid span=$value")
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+
+        binding.switchShowVideos.isChecked = viewPrefs.showVideos
+        binding.switchShowVideos.setOnCheckedChangeListener { _, checked ->
+            viewPrefs.showVideos = checked
+            ServiceLocator.repository.setShowVideos(checked)
+        }
+
+        binding.switchShowVideoFolders.isChecked = viewPrefs.showVideoFolders
+        binding.switchShowVideoFolders.setOnCheckedChangeListener { _, checked ->
+            ServiceLocator.repository.setShowVideoFolders(checked)
+        }
+
+        binding.sortFolderRow.setOnClickListener { showSortDialog(folder = true) }
+        binding.sortGridRow.setOnClickListener { showSortDialog(folder = false) }
+    }
+
+    private fun setupHiddenSection() {
+        binding.switchShowHidden.isChecked = sortPrefs.showHidden
+        binding.switchShowHidden.setOnCheckedChangeListener { _, checked ->
+            ServiceLocator.repository.setShowHidden(checked)
+        }
+    }
+
+    private fun syncSpanLabel(span: Int) {
+        binding.spanLabel.text = getString(R.string.settings_span) + " · " +
+            getString(R.string.settings_span_value, span)
+    }
+
+    private fun syncSortRows() {
+        binding.sortFolderRow.text = getString(R.string.settings_sort_folder) + " · " +
+            getString(R.string.settings_sort_value, keyText(sortPrefs.folderSort), directionText(sortPrefs.folderAsc))
+        binding.sortGridRow.text = getString(R.string.settings_sort_grid) + " · " +
+            getString(R.string.settings_sort_value, keyText(sortPrefs.gridSort), directionText(sortPrefs.gridAsc))
+    }
+
+    private fun syncHiddenCount() {
+        lifecycleScope.launch {
+            val count = ServiceLocator.repository.hiddenCount()
+            binding.hiddenCount.text = getString(R.string.settings_hidden_count, count)
+        }
+    }
+
+    private fun keyText(key: SortKey): String = getString(
+        when (key) {
+            SortKey.TIME -> R.string.sort_time
+            SortKey.NAME -> R.string.sort_name
+            SortKey.COUNT -> R.string.sort_count
+            SortKey.SIZE -> R.string.sort_size
+        },
+    )
+
+    private fun directionText(ascending: Boolean): String =
+        getString(if (ascending) R.string.sort_asc else R.string.sort_desc)
+
+    /** 排序对话框与网格页共用；文件夹场景把第三项文案换成"张数"（文件夹没有总大小的索引） */
+    private fun showSortDialog(folder: Boolean) {
+        val view = layoutInflater.inflate(R.layout.dialog_sort, null)
+        val group = view.findViewById<RadioGroup>(R.id.sortGroup)
+        val ascSwitch = view.findViewById<MaterialSwitch>(R.id.sortAsc)
+        val key = if (folder) sortPrefs.folderSort else sortPrefs.gridSort
+        ascSwitch.isChecked = if (folder) sortPrefs.folderAsc else sortPrefs.gridAsc
+        view.findViewById<RadioButton>(R.id.radioSize).setText(
+            if (folder) R.string.sort_count else R.string.sort_size,
+        )
+        when (key) {
+            SortKey.NAME -> group.check(R.id.radioName)
+            SortKey.SIZE, SortKey.COUNT -> group.check(R.id.radioSize)
+            SortKey.TIME -> group.check(R.id.radioTime)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sort_title)
+            .setView(view)
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.sort_apply) { _, _ ->
+                val newKey = when (group.checkedRadioButtonId) {
+                    R.id.radioName -> SortKey.NAME
+                    R.id.radioSize -> if (folder) SortKey.COUNT else SortKey.SIZE
+                    else -> SortKey.TIME
+                }
+                if (folder) {
+                    sortPrefs.folderSort = newKey
+                    sortPrefs.folderAsc = ascSwitch.isChecked
+                    ServiceLocator.repository.setFolderSort(newKey, ascSwitch.isChecked)
+                } else {
+                    sortPrefs.gridSort = newKey
+                    sortPrefs.gridAsc = ascSwitch.isChecked
+                }
+                syncSortRows()
+            }
+            .show()
     }
 
     private fun syncTrashEntry() {

@@ -6,11 +6,14 @@ import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.prefs.DeletePrefs
+import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
 import com.fastgallery.local.data.repo.FolderRepository
 import com.fastgallery.local.data.repo.GridRepository
 import com.fastgallery.local.delete.DeleteEngine
 import com.fastgallery.local.delete.TrashStore
+import com.fastgallery.local.image.AnimatedBadges
+import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.CoverLoader
 import com.fastgallery.local.image.ThumbnailLoader
 
@@ -30,6 +33,14 @@ object ServiceLocator {
     /** P6：删除方式 / 卡上是否进回收站（与浏览开关分开一个文件） */
     val deletePrefs: DeletePrefs by lazy { DeletePrefs(appContext) }
 
+    /** P0 补救：排序 / 隐藏文件夹 / 置顶（浏览口径，与视频开关同一层但独立文件） */
+    val sortPrefs: SortPrefs by lazy { SortPrefs(appContext) }
+
+    /** P0 补救 R-06：动图角标探测（只对 webp/avif/png 读文件头，结果带缓存） */
+    val animatedBadges: AnimatedBadges by lazy {
+        AnimatedBadges(appContext, AnimatedSource(appContext))
+    }
+
     val coverLoader: CoverLoader by lazy { CoverLoader(appContext) }
 
     /** P3：网格缩略图三级缓存。全 App 共用一个，跨目录复用命中率才高 */
@@ -47,7 +58,7 @@ object ServiceLocator {
 
     /** P3：网格页数据源（内置卷走 MediaStore 分页，卡走直扫；P5 起按开关并入视频源） */
     val gridRepository: GridRepository by lazy {
-        GridRepository(appContext, VolumeEnumerator(appContext), DirectScanner(), viewPrefs)
+        GridRepository(appContext, VolumeEnumerator(appContext), DirectScanner(), viewPrefs, sortPrefs)
     }
 
     val repository: FolderRepository by lazy {
@@ -58,6 +69,7 @@ object ServiceLocator {
             mediaStoreSource = MediaStoreSource(appContext),
             directScanner = DirectScanner(),
             prefs = viewPrefs,
+            sortPrefs = sortPrefs,
             onVolumeKeysEvicted = { coverLoader.clear() },
         )
     }

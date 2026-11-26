@@ -26,6 +26,7 @@ class FoldersAdapter(
     private val coverCellSize: Int,
     private val allPhotosCellSize: Int,
     private val onCardClick: (FolderListItem.Card) -> Unit,
+    private val onCardLongClick: (FolderListItem.Card, android.view.View) -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var items: List<FolderListItem> = emptyList()
@@ -105,6 +106,14 @@ class FoldersAdapter(
             binding.cover.tag = item.key
             binding.cover.setImageDrawable(null)
             binding.root.setOnClickListener { onCardClick(item) }
+            if (!item.allPhotos) {
+                binding.root.setOnLongClickListener {
+                    onCardLongClick(item, binding.root)
+                    true
+                }
+            } else {
+                binding.root.setOnLongClickListener(null)
+            }
 
             if (item.refs.isEmpty()) return
             scope.launch {

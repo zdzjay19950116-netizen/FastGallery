@@ -6,14 +6,20 @@ import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EmptyPageSource
 import com.fastgallery.local.data.media.FilePageSource
+import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaItem
+import com.fastgallery.local.data.media.MediaOrder
 import com.fastgallery.local.data.media.MediaPageSource
 import com.fastgallery.local.data.media.MediaStorePageSource
 import com.fastgallery.local.data.media.MergedPageSource
+import com.fastgallery.local.data.media.SnapshotPageSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
+import com.fastgallery.local.data.prefs.SortKey
+import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
+import com.fastgallery.local.delete.DeleteItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -35,6 +41,7 @@ class GridRepository(
     private val volumeEnumerator: VolumeEnumerator,
     private val directScanner: DirectScanner,
     private val prefs: ViewPrefs,
+    private val sortPrefs: SortPrefs,
 ) {
 
     private data class CardScan(val entries: List<MediaEntry>, val at: Long)
@@ -42,27 +49,34 @@ class GridRepository(
     private val cardScans = ConcurrentHashMap<String, CardScan>()
 
     /** 打开某个文件夹（volumeId + 相对路径）；目录已不存在时返回空源，由 UI 显示空态 */
-    suspend fun folderSource(volumeId: String, folderPath: String): MediaPageSource =
-        withContext(Dispatchers.IO) {
-            val volume = mountedVolume(volumeId) ?: return@withContext EmptyPageSource
-            if (!volume.isRemovable) {
-                val sources = ArrayList<MediaPageSource>(2)
-                sources.add(MediaStorePageSource(context, volume, folderPath))
-                if (prefs.showVideos) {
-                    sources.add(MediaStorePageSource(context, volume, folderPath, isVideo = true))
-                }
-                merge(sources)
-            } else {
-                val items = cardItems(volume)
-                    .filter { FolderAggregator.normalizePath(it.folderPath) == folderPath }
-                    .filter { prefs.showVideos || !it.isVideo }
-                    .map { it.toMediaItem(removable = true) }
-                FilePageSource(items)
+    suspend fun folderSource(
+        volumeId: String,
+        folderPath: String,
+        sort: SortKey = SortKey.TIME,
+        ascending: Boolean = false,
+    ): MediaPageSource = withContext(Dispatchers.IO) {
+        val volume = mountedVolume(volumeId) ?: return@withContext EmptyPageSource
+        val sources = ArrayList<MediaPageSource>(2)
+        if (!volume.isRemovable) {
+            sources.add(MediaStorePageSource(context, volume, folderPath))
+            if (prefs.showVideos) {
+                sources.add(MediaStorePageSource(context, volume, folderPath, isVideo = true))
             }
+        } else {
+            val items = cardItems(volume)
+                .filter { FolderAggregator.normalizePath(it.folderPath) == folderPath }
+                .filter { prefs.showVideos || !it.isVideo }
+                .map { it.toMediaItem(removable = true) }
+            sources.add(FilePageSource(items))
         }
+        order(sources, sort, ascending)
+    }
 
     /** "全部照片"：内置卷全部图片（+视频）+ 每张卡上的全部，按时间合并 */
-    suspend fun allPhotosSource(): MediaPageSource = withContext(Dispatchers.IO) {
+    suspend fun allPhotosSource(
+        sort: SortKey = SortKey.TIME,
+        ascending: Boolean = false,
+    ): MediaPageSource = withContext(Dispatchers.IO) {
         val volumes = enumerateVolumes()
         if (volumes.isEmpty()) return@withContext EmptyPageSource
         val sources = ArrayList<MediaPageSource>(volumes.size * 2)
@@ -79,7 +93,86 @@ class GridRepository(
                 }
             }
         }
-        merge(sources)
+        order(sources, sort, ascending)
+    }
+
+    /**
+     * 某个目录下的全部媒体项（删除整个文件夹用，P0 补救 R-02）。
+     *
+     * 这里刻意一次性读全：删目录是低频重操作，先把清单定下来，再交给 [DeleteEngine]
+     * 分批走系统确认框，比边删边查安全（删到一半目录没了会漏项）。
+     */
+    suspend fun collectFolderItems(volumeId: String, folderPath: String): List<DeleteItem> =
+        withContext(Dispatchers.IO) {
+            val volume = mountedVolume(volumeId) ?: return@withContext emptyList()
+            if (volume.isRemovable) {
+                cardItems(volume)
+                    .filter { FolderAggregator.normalizePath(it.folderPath) == folderPath }
+                    .filter { prefs.showVideos || !it.isVideo }
+                    .map {
+                        DeleteItem(
+                            ref = it.ref,
+                            name = it.ref.substringAfterLast('/'),
+                            volumeId = it.volumeId,
+                            isRemovable = true,
+                            isVideo = it.isVideo,
+                        )
+                    }
+            } else {
+                val out = ArrayList<DeleteItem>()
+                MediaStorePageSource(context, volume, folderPath)
+                    .loadPage(null, Int.MAX_VALUE)
+                    .mapTo(out) { DeleteItem(it.ref, it.name, it.volumeId, false, false) }
+                if (prefs.showVideos) {
+                    MediaStorePageSource(context, volume, folderPath, isVideo = true)
+                        .loadPage(null, Int.MAX_VALUE)
+                        .mapTo(out) { DeleteItem(it.ref, it.name, it.volumeId, false, true) }
+                }
+                out
+            }
+        }
+
+    /**
+     * 排序分流（R-04）：
+     * - 默认"时间/降序"继续走流式键集分页，首屏不变慢；
+     * - 其余组合（名称、大小、升序）一次性把目录读成快照再排，牺牲一次加载时间换取任意排序。
+     */
+    private suspend fun order(
+        sources: List<MediaPageSource>,
+        sort: SortKey,
+        ascending: Boolean,
+    ): MediaPageSource {
+        if (sort == SortKey.TIME && !ascending) return merge(sources)
+        val all = drain(sources)
+        return SnapshotPageSource(all, comparatorFor(sort, ascending))
+    }
+
+    private suspend fun drain(sources: List<MediaPageSource>): List<MediaItem> {
+        val merged = merge(sources)
+        val out = ArrayList<MediaItem>(DRAIN_PAGE)
+        var cursor: MediaCursor? = null
+        while (out.size < DRAIN_CAP) {
+            val page = merged.loadPage(cursor, DRAIN_PAGE)
+            if (page.isEmpty()) break
+            out.addAll(page)
+            if (page.size < DRAIN_PAGE) break
+            cursor = MediaCursor.of(page.last())
+        }
+        merged.close()
+        return out
+    }
+
+    private fun comparatorFor(sort: SortKey, ascending: Boolean): Comparator<MediaItem> {
+        val base: Comparator<MediaItem> = when (sort) {
+            SortKey.TIME -> MediaOrder.NEWEST_FIRST
+            SortKey.NAME -> Comparator { a, b ->
+                val byName = a.name.compareTo(b.name, ignoreCase = true)
+                if (byName != 0) byName else a.ref.compareTo(b.ref)
+            }
+            // 张数只对文件夹有意义；网格里"按张数"落到大小上没有意义，直接按大小处理
+            SortKey.SIZE, SortKey.COUNT -> Comparator { a, b -> b.sizeBytes.compareTo(a.sizeBytes) }
+        }
+        return if (ascending) base.reversed() else base
     }
 
     /** 插拔卡 / 从设置返回后调用，强制下次重新读卡 */
@@ -129,5 +222,11 @@ class GridRepository(
 
     companion object {
         private const val CARD_SCAN_TTL_MS = 60_000L
+
+        /** 快照排序时每批读多少条（不是页大小，别和 GridViewModel.PAGE_SIZE 混） */
+        private const val DRAIN_PAGE = 1_000
+
+        /** 安全阀：任何情况下不把超过 4 万条读进内存 */
+        private const val DRAIN_CAP = 40_000
     }
 }

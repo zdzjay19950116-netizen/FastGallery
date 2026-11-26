@@ -114,4 +114,46 @@
     <string name="settings_open">去开启</string>
     <string name="settings_version">版本 %1$s</string>
     <string name="settings_partial_banner">当前只显示你授权的照片，点此授权全部</string>
+
+    <!-- P0 补救：排序 / 隐藏 / 置顶 / 查看器删除（规格表 R-01 R-02 R-04 R-06 R-19） -->
+    <string name="menu_sort">排序</string>
+    <string name="menu_show_hidden">显示隐藏文件夹</string>
+    <string name="sort_title">排序方式</string>
+    <string name="sort_time">时间</string>
+    <string name="sort_name">名称</string>
+    <string name="sort_size">大小</string>
+    <string name="sort_count">张数</string>
+    <string name="sort_asc">升序</string>
+    <string name="sort_desc">降序</string>
+    <string name="sort_apply">应用</string>
+
+    <string name="grid_select_all_loading">正在加载全部…</string>
+    <string name="grid_select_all_failed">只选中了已加载的 %1$d 项（有页没取到）</string>
+
+    <string name="folder_hide">隐藏</string>
+    <string name="folder_unhide">取消隐藏</string>
+    <string name="folder_pin">置顶</string>
+    <string name="folder_unpin">取消置顶</string>
+    <string name="folder_delete">删除整个文件夹</string>
+    <string name="folder_delete_title">删除「%1$s」？</string>
+    <string name="folder_delete_message">共 %1$d 项，删除后无法恢复。</string>
+    <string name="folder_hidden_tag">已隐藏</string>
+    <string name="folder_pinned_tag">已置顶</string>
+    <string name="folder_delete_empty">这个文件夹里没有可删除的项</string>
+
+    <string name="viewer_delete">删除</string>
+    <string name="viewer_delete_title">删除这张？</string>
+    <string name="viewer_delete_message">删除后无法恢复。</string>
+    <string name="viewer_delete_failed">删除没成功：%1$s</string>
+
+    <string name="settings_section_browse">浏览</string>
+    <string name="settings_span">网格列数</string>
+    <string name="settings_span_value">%1$d 列</string>
+    <string name="settings_sort_folder">文件夹排序</string>
+    <string name="settings_sort_grid">网格排序</string>
+    <string name="settings_sort_value">%1$s / %2$s</string>
+    <string name="settings_section_hidden">隐藏文件夹</string>
+    <string name="settings_show_hidden">显示隐藏的文件夹</string>
+    <string name="settings_hidden_hint">长按任意文件夹可隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
+    <string name="settings_hidden_count">已隐藏 %1$d 个文件夹</string>
 </resources>

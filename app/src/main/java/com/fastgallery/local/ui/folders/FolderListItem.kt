@@ -19,5 +19,9 @@ sealed interface FolderListItem {
         val isRemovable: Boolean = false,
         /** P5：该目录的视频数，>0 时计数文案变"x 张 · y 视频" */
         val videoCount: Int = 0,
+        /** P0 补救 R-02：是否被隐藏（只在"显示隐藏文件夹"打开时才会出现） */
+        val hidden: Boolean = false,
+        /** P0 补救 R-02：是否置顶 */
+        val pinned: Boolean = false,
     ) : FolderListItem
 }

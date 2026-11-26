@@ -1,12 +1,19 @@
 package com.fastgallery.local.ui.folders
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.PopupMenu
+import android.widget.RadioGroup
 import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -18,10 +25,15 @@ import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
+import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.repo.FoldersUiState
 import com.fastgallery.local.databinding.ActivityFoldersBinding
+import com.fastgallery.local.delete.DeleteItem
 import com.fastgallery.local.ui.grid.GridActivity
 import com.fastgallery.local.ui.settings.SettingsActivity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -37,6 +49,16 @@ class FoldersActivity : AppCompatActivity() {
     private lateinit var adapter: FoldersAdapter
 
     private val viewModel: FoldersViewModel by viewModels { FoldersViewModel.Factory }
+
+    /** R-02：整目录删除走系统确认框时的批次队列（没有全盘权限才用） */
+    private val systemQueue = ArrayDeque<Pair<IntentSenderRequest, Int>>()
+    private var systemConfirmed = 0
+    private var currentBatchSize = 0
+
+    private val systemDeleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            onSystemBatchFinished(result.resultCode == Activity.RESULT_OK)
+        }
 
     private var firstRenderLogged = false
 
@@ -68,6 +90,7 @@ class FoldersActivity : AppCompatActivity() {
             coverCellSize = coverCellSize(spanCount),
             allPhotosCellSize = dp(ALL_PHOTOS_COVER_DP) / 2,
             onCardClick = { card -> openGrid(card) },
+            onCardLongClick = { card, anchor -> showFolderMenu(card, anchor) },
         )
         binding.recycler.adapter = adapter
 
@@ -80,6 +103,15 @@ class FoldersActivity : AppCompatActivity() {
                 R.id.action_show_video_folders -> {
                     item.isChecked = !item.isChecked
                     viewModel.setShowVideoFolders(item.isChecked)
+                    true
+                }
+                R.id.action_sort -> {
+                    showFolderSortDialog()
+                    true
+                }
+                R.id.action_show_hidden -> {
+                    item.isChecked = !item.isChecked
+                    viewModel.setShowHidden(item.isChecked)
                     true
                 }
                 R.id.action_settings -> {
@@ -117,6 +149,8 @@ class FoldersActivity : AppCompatActivity() {
     private fun render(state: FoldersUiState) {
         val rows = buildRows(state)
         adapter.submit(rows)
+
+        binding.toolbar.menu.findItem(R.id.action_show_hidden)?.isChecked = state.showHidden
 
         val hasRows = rows.isNotEmpty()
         binding.progress.visibility = if (state.loading && !hasRows) View.VISIBLE else View.GONE
@@ -192,16 +226,28 @@ class FoldersActivity : AppCompatActivity() {
                 ),
             )
             group.folders.forEach { folder ->
+                val key = "${folder.volumeId}/${folder.path}"
+                val hidden = state.hiddenKeys.contains(key)
+                val pinned = ServiceLocator.sortPrefs.isPinned(key)
+                val name = folder.displayName.ifBlank { getString(R.string.folder_root) }
+                // 隐藏与置顶各加一个小后缀，避免"这个目录怎么没了/怎么跑到最前了"的疑惑
+                val title = buildString {
+                    append(name)
+                    if (pinned) append(" · ").append(getString(R.string.folder_pinned_tag))
+                    if (hidden) append(" · ").append(getString(R.string.folder_hidden_tag))
+                }
                 rows.add(
                     FolderListItem.Card(
-                        key = "${folder.volumeId}/${folder.path}",
-                        title = folder.displayName.ifBlank { getString(R.string.folder_root) },
+                        key = key,
+                        title = title,
                         count = folder.imageCount,
                         videoCount = if (state.showVideos) folder.videoCount else 0,
                         refs = folder.coverRefList(),
                         volumeId = folder.volumeId,
                         path = folder.path,
                         isRemovable = group.volume.isRemovable,
+                        hidden = hidden,
+                        pinned = pinned,
                     ),
                 )
             }
@@ -248,6 +294,142 @@ class FoldersActivity : AppCompatActivity() {
         )
     }
 
+    // ------------------------------------------------------------------ P0 补救：文件夹长按菜单
+
+    /**
+     * R-02 / F7：长按文件夹的菜单。
+     *
+     * 三个动作都只改"展示口径"或走统一的删除引擎：
+     * - 隐藏：写 hidden_folder，默认立刻从列表消失（原版就是这个行为）
+     * - 置顶：写 SortPrefs，排在同卷最前
+     * - 删除整个文件夹：先确认，再把整个目录的项交给 DeleteEngine（走设置的删除方式）
+     */
+    private fun showFolderMenu(card: FolderListItem.Card, anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, MENU_HIDE, 0, if (card.hidden) R.string.folder_unhide else R.string.folder_hide)
+        popup.menu.add(0, MENU_PIN, 1, if (card.pinned) R.string.folder_unpin else R.string.folder_pin)
+        popup.menu.add(0, MENU_DELETE, 2, R.string.folder_delete)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_HIDE -> viewModel.setFolderHidden(card.volumeId, card.path, !card.hidden)
+                MENU_PIN -> viewModel.setPinned(card.volumeId, card.path, !card.pinned)
+                MENU_DELETE -> confirmDeleteFolder(card)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun confirmDeleteFolder(card: FolderListItem.Card) {
+        val total = card.count + if (ServiceLocator.viewPrefs.showVideos) card.videoCount else 0
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.folder_delete_title, card.title))
+            .setMessage(getString(R.string.folder_delete_message, total))
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> deleteFolder(card) }
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
+            ContextCompat.getColor(this, R.color.delete_red),
+        )
+    }
+
+    private fun deleteFolder(card: FolderListItem.Card) {
+        lifecycleScope.launch {
+            val items = ServiceLocator.gridRepository.collectFolderItems(card.volumeId, card.path)
+            if (items.isEmpty()) {
+                Toast.makeText(this@FoldersActivity, R.string.folder_delete_empty, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val outcome = ServiceLocator.deleteEngine.delete(items, ServiceLocator.deletePrefs.mode)
+            if (outcome.removed.isNotEmpty()) {
+                ServiceLocator.repository.refresh()
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.delete_done, outcome.removed.size),
+                    Snackbar.LENGTH_SHORT,
+                ).show()
+            }
+            if (outcome.needsConfirm.isNotEmpty()) startSystemDelete(outcome.needsConfirm)
+            if (outcome.failures.isNotEmpty()) {
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.delete_failed, outcome.failures.size, ""),
+                    Snackbar.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    /** 没有全盘权限：整目录删除会落到系统确认框，每批 200 个 URI 依次弹 */
+    private fun startSystemDelete(items: List<DeleteItem>) {
+        val senders = ServiceLocator.deleteEngine.systemDeleteRequests(items)
+        val batches = items.filter { it.isContent }.chunked(PermissionHelper.SYSTEM_DELETE_CHUNK)
+        systemQueue.clear()
+        systemConfirmed = 0
+        batches.forEachIndexed { index, batch ->
+            val sender = senders.getOrNull(index) ?: return@forEachIndexed
+            systemQueue.addLast(IntentSenderRequest.Builder(sender).build() to batch.size)
+        }
+        val first = systemQueue.removeFirstOrNull() ?: return
+        launchSystemBatch(first)
+    }
+
+    private fun launchSystemBatch(batch: Pair<IntentSenderRequest, Int>) {
+        currentBatchSize = batch.second
+        runCatching { systemDeleteLauncher.launch(batch.first) }.onFailure {
+            systemQueue.clear()
+            Snackbar.make(binding.root, R.string.delete_no_system_request, Snackbar.LENGTH_LONG).show()
+        }
+    }
+
+    private fun onSystemBatchFinished(confirmed: Boolean) {
+        if (confirmed) systemConfirmed += currentBatchSize
+        val next = systemQueue.removeFirstOrNull()
+        if (next != null) {
+            launchSystemBatch(next)
+            return
+        }
+        if (systemConfirmed > 0) {
+            ServiceLocator.repository.refresh()
+            Snackbar.make(
+                binding.root,
+                getString(R.string.delete_done, systemConfirmed),
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+        systemConfirmed = 0
+    }
+
+    /** R-04：文件夹排序（时间 / 名称 / 张数，升降序）。对话框与网格页共用，把第三项文案改成"张数" */
+    private fun showFolderSortDialog() {
+        val state = viewModel.state.value
+        val view = layoutInflater.inflate(R.layout.dialog_sort, null)
+        val group = view.findViewById<RadioGroup>(R.id.sortGroup)
+        val ascSwitch = view.findViewById<MaterialSwitch>(R.id.sortAsc)
+        view.findViewById<android.widget.RadioButton>(R.id.radioSize)
+            .setText(R.string.sort_count)
+        ascSwitch.isChecked = state.folderAsc
+        when (state.folderSort) {
+            SortKey.NAME -> group.check(R.id.radioName)
+            SortKey.COUNT, SortKey.SIZE -> group.check(R.id.radioSize)
+            SortKey.TIME -> group.check(R.id.radioTime)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sort_title)
+            .setView(view)
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.sort_apply) { _, _ ->
+                val key = when (group.checkedRadioButtonId) {
+                    R.id.radioName -> SortKey.NAME
+                    R.id.radioSize -> SortKey.COUNT
+                    else -> SortKey.TIME
+                }
+                viewModel.setFolderSort(key, ascSwitch.isChecked)
+            }
+            .show()
+    }
+
     // ------------------------------------------------------------------ 权限
 
     private fun refreshEmptyAction() {
@@ -276,5 +458,10 @@ class FoldersActivity : AppCompatActivity() {
         private const val RECYCLER_PADDING_DP = 8
         private const val ITEM_MARGIN_DP = 4
         private const val ALL_PHOTOS_COVER_DP = 96
+
+        // PopupMenu 自造 item id：不建 menu XML，三个动作不值得单开资源
+        private const val MENU_HIDE = 1
+        private const val MENU_PIN = 2
+        private const val MENU_DELETE = 3
     }
 }

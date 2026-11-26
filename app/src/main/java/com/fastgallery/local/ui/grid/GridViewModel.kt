@@ -8,6 +8,8 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaPageSource
+import com.fastgallery.local.data.prefs.SortKey
+import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
 import com.fastgallery.local.data.repo.GridRepository
 import kotlinx.coroutines.Job
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 class GridViewModel(
     private val repository: GridRepository,
     private val prefs: ViewPrefs,
+    private val sortPrefs: SortPrefs,
     private val volumeId: String,
     private val folderPath: String,
     private val allPhotos: Boolean,
@@ -33,6 +36,10 @@ class GridViewModel(
 
     /** 当前"视频是否混排"（菜单勾选状态从这里取，避免 UI 自己读 SharedPreferences） */
     val showVideos: Boolean get() = prefs.showVideos
+
+    /** P0 补救 R-04：当前排序口径（菜单勾选状态从这里取） */
+    val sortKey: SortKey get() = sortPrefs.gridSort
+    val sortAscending: Boolean get() = sortPrefs.gridAsc
 
     data class UiState(
         val items: List<MediaItem> = emptyList(),
@@ -83,6 +90,32 @@ class GridViewModel(
         if (prefs.showVideos == enabled) return
         prefs.showVideos = enabled
         loadNextPage(reset = true)
+    }
+
+    /** P0 补救 R-04：改排序，落盘后按新口径重建数据源（位置由 Activity 兜住） */
+    fun setSort(key: SortKey, ascending: Boolean) {
+        if (sortPrefs.gridSort == key && sortPrefs.gridAsc == ascending) return
+        sortPrefs.gridSort = key
+        sortPrefs.gridAsc = ascending
+        loadNextPage(reset = true)
+    }
+
+    /**
+     * P0 补救 R-01："全选"必须先有整目录，而不只是已加载的 200 条。
+     *
+     * 实现上就是"把剩下的页全拉完再选"：Adapter 里已有 5000 项时 RecyclerView 照样正常，
+     * 但 5012 个 ref 反而比另做一套"未加载选中集合"简单可靠（删除时不用二次解析）。
+     *
+     * @return 是否拉到了底；失败或超过安全阀返回 false，由 UI 提示"只选了已加载的项"。
+     */
+    suspend fun loadAll(): Boolean {
+        loadJob?.join()
+        var guard = 0
+        while (!_state.value.endReached && !_state.value.failed && guard++ < MAX_LOAD_ALL_PAGES) {
+            loadNextPage(reset = false)
+            loadJob?.join()
+        }
+        return _state.value.endReached
     }
 
     /**
@@ -170,7 +203,11 @@ class GridViewModel(
     }
 
     private suspend fun openSource(): MediaPageSource =
-        if (allPhotos) repository.allPhotosSource() else repository.folderSource(volumeId, folderPath)
+        if (allPhotos) {
+            repository.allPhotosSource(sortPrefs.gridSort, sortPrefs.gridAsc)
+        } else {
+            repository.folderSource(volumeId, folderPath, sortPrefs.gridSort, sortPrefs.gridAsc)
+        }
 
     override fun onCleared() {
         source?.close()
@@ -180,16 +217,20 @@ class GridViewModel(
     companion object {
         const val PAGE_SIZE = 200
 
+        /** "全选"最多再拉多少页（200 × 200 = 4 万条），防止异常情况下无限循环 */
+        private const val MAX_LOAD_ALL_PAGES = 200
+
         fun factory(
             repository: GridRepository,
             prefs: ViewPrefs,
+            sortPrefs: SortPrefs,
             volumeId: String,
             folderPath: String,
             allPhotos: Boolean,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GridViewModel(repository, prefs, volumeId, folderPath, allPhotos) as T
+                GridViewModel(repository, prefs, sortPrefs, volumeId, folderPath, allPhotos) as T
         }
     }
 }

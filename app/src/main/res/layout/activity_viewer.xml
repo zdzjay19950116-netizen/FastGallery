@@ -70,6 +70,16 @@
                 android:textColor="#B3FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
+
+        <!-- P0 补救 R-03：查看器里也能删掉当前这张（原来只能退回网格长按） -->
+        <ImageButton
+            android:id="@+id/delete"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/viewer_delete"
+            android:src="@drawable/ic_delete"
+            app:tint="@android:color/white" />
     </LinearLayout>
 
     <LinearLayout

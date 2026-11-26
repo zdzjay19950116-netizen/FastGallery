@@ -16,8 +16,14 @@ import com.fastgallery.local.core.log.Lg
  * 冷启动首屏的 Room 命中率不受升级影响。
  */
 @Database(
-    entities = [VolumeEntity::class, FolderIndexEntity::class, TrashMetaEntity::class, PendingDeleteEntity::class],
-    version = 2,
+    entities = [
+        VolumeEntity::class,
+        FolderIndexEntity::class,
+        TrashMetaEntity::class,
+        PendingDeleteEntity::class,
+        HiddenFolderEntity::class,
+    ],
+    version = 3,
     exportSchema = false,
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -29,6 +35,9 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun trashMetaDao(): TrashMetaDao
 
     abstract fun pendingDeleteDao(): PendingDeleteDao
+
+    /** P0 补救 R-02：隐藏文件夹只存路径，不碰文件 */
+    abstract fun hiddenFolderDao(): HiddenFolderDao
 
     companion object {
         private const val NAME = "fastgallery.db"
@@ -61,9 +70,22 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `hidden_folder` (" +
+                        "`volumeId` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`volumeId`, `path`))",
+                )
+                Lg.i("db migrated 2 -> 3 (hidden_folder)")
+            }
+        }
+
         fun open(context: Context): GalleryDatabase =
             Room.databaseBuilder(context, GalleryDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

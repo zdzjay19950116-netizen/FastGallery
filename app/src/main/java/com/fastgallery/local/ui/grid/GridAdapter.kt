@@ -7,6 +7,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ItemMediaBinding
+import com.fastgallery.local.image.AnimatedBadges
 import com.fastgallery.local.image.ThumbRequest
 import com.fastgallery.local.image.ThumbnailLoader
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
  */
 class GridAdapter(
     private val loader: ThumbnailLoader,
+    private val badges: AnimatedBadges,
     private val onItemClick: (position: Int) -> Unit,
 ) : RecyclerView.Adapter<GridAdapter.Holder>() {
 
@@ -99,6 +101,18 @@ class GridAdapter(
             items.forEach { selectedRefs.add(it.ref) }
             notifyDataSetChanged()
         }
+    }
+
+    /**
+     * R-01：把"已经加载进来的全部"选中并进入多选。
+     * 调用前 ViewModel 已经把整目录拉完（[GridViewModel.loadAll]），所以这里的"全部"
+     * 就是整个文件夹，而不是原来的"已加载的 200 条"。
+     */
+    fun selectAllLoaded() {
+        if (items.isEmpty()) return
+        selectionMode = true
+        items.forEach { selectedRefs.add(it.ref) }
+        notifyDataSetChanged()
     }
 
     fun clearSelection() {
@@ -212,25 +226,34 @@ class GridAdapter(
     inner class Holder(val binding: ItemMediaBinding) : RecyclerView.ViewHolder(binding.root) {
 
         private var job: Job? = null
+        private var badgeJob: Job? = null
 
         fun bind(item: MediaItem, selected: Boolean, cellPx: Int, fastScrolling: Boolean, selectionMode: Boolean) {
             job?.cancel()
+            badgeJob?.cancel()
+            // R-05 的渐隐动画会改 alpha，复用前必须复位，否则划过一屏"半透明图"
+            binding.root.alpha = 1f
             // tag 校验：复用后旧请求回来不能覆盖新图（图库类 App 最常见的错位 bug）
             binding.image.tag = item.ref
             binding.image.setImageDrawable(null)
 
-            val badge = if (item.isVideo) {
+            var badge = if (item.isVideo) {
                 // 卡上视频直扫不读时长（§5.5 性能预算），未知时长时退成"视频"二字
                 item.badge ?: binding.root.context.getString(R.string.video_badge)
             } else {
                 item.badge
             }
-            if (badge == null) {
-                binding.badge.visibility = View.GONE
-            } else {
-                binding.badge.text = badge
-                binding.badge.visibility = View.VISIBLE
+            // R-06：静态 WebP / AVIF / HEIC 不再打角标；动图靠文件头判定后补上
+            if (!item.isVideo && badge == null && badges.isCandidate(item)) {
+                badge = badges.cached(item)
+                if (badge == null && !badges.isKnown(item)) {
+                    badgeJob = scope.launch {
+                        val label = badges.resolve(item)
+                        if (binding.image.tag == item.ref) showBadge(label)
+                    }
+                }
             }
+            showBadge(badge)
             binding.playIcon.visibility = if (item.isVideo) View.VISIBLE else View.GONE
 
             binding.selectionScrim.visibility = if (selected) View.VISIBLE else View.GONE
@@ -254,9 +277,20 @@ class GridAdapter(
             }
         }
 
+        private fun showBadge(label: String?) {
+            if (label == null) {
+                binding.badge.visibility = View.GONE
+            } else {
+                binding.badge.text = label
+                binding.badge.visibility = View.VISIBLE
+            }
+        }
+
         fun recycle() {
             job?.cancel()
+            badgeJob?.cancel()
             job = null
+            badgeJob = null
             binding.image.tag = null
             binding.image.setImageDrawable(null)
         }

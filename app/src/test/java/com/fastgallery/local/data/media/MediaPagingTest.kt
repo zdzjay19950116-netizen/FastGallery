@@ -69,14 +69,16 @@ class MediaPagingTest {
     }
 
     @Test
-    fun badge_onlyForKnownFormats() {
+    fun badge_onlyForAnimatedFormats() {
+        // P0 规格表 R20：只有 GIF 能靠名字确定"一定会动"，其余格式交给文件头探测（AnimatedBadges）
         assertEquals("GIF", MediaBadges.of("a.GIF", null))
-        assertEquals("WEBP", MediaBadges.of("b.webp", "image/webp"))
-        assertEquals("AVIF", MediaBadges.of("c.bin", "image/avif"))
-        assertEquals("HEIC", MediaBadges.of("d.HEIC", null))
-        // 普通 PNG 不标：APNG 无法只靠文件名识别，宁可少标不要错标
-        assertNull(MediaBadges.of("e.png", "image/png"))
-        assertNull(MediaBadges.of("f.jpg", "image/jpeg"))
+        assertEquals("GIF", MediaBadges.of("b.bin", "image/gif"))
+        assertNull(MediaBadges.of("c.webp", "image/webp"))
+        assertNull(MediaBadges.of("d.bin", "image/avif"))
+        assertNull(MediaBadges.of("e.HEIC", null))
+        // 普通 PNG 不标：APNG 由 AnimatedBadges 读 acTL 后补角标
+        assertNull(MediaBadges.of("f.png", "image/png"))
+        assertNull(MediaBadges.of("g.jpg", "image/jpeg"))
     }
 
     @Test

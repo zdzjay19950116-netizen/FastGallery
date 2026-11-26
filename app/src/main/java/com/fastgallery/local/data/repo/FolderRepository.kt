@@ -18,6 +18,7 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.GalleryDatabase
+import com.fastgallery.local.data.db.HiddenFolderEntity
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.media.DirectScanner
@@ -25,6 +26,8 @@ import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
+import com.fastgallery.local.data.prefs.SortKey
+import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +59,7 @@ class FolderRepository(
     private val mediaStoreSource: MediaStoreSource,
     private val directScanner: DirectScanner,
     private val prefs: ViewPrefs,
+    private val sortPrefs: SortPrefs,
     private val onVolumeKeysEvicted: () -> Unit = {},
 ) {
 
@@ -64,6 +68,8 @@ class FolderRepository(
         val totalImages: Int,
         val totalVideos: Int,
         val allCoverRefs: List<String>,
+        val hiddenCount: Int = 0,
+        val hiddenKeys: Set<String> = emptySet(),
     )
 
     private val _state = MutableStateFlow(FoldersUiState())
@@ -158,7 +164,63 @@ class FolderRepository(
     }
 
     private fun prefsChangedSincePublish(): Boolean =
-        _state.value.showVideos != prefs.showVideos || _state.value.showVideoFolders != prefs.showVideoFolders
+        _state.value.showVideos != prefs.showVideos ||
+            _state.value.showVideoFolders != prefs.showVideoFolders ||
+            _state.value.showHidden != sortPrefs.showHidden ||
+            _state.value.folderSort != sortPrefs.folderSort ||
+            _state.value.folderAsc != sortPrefs.folderAsc
+
+    // ------------------------------------------------------------------ P0 补救（R-02 / R-04 / R-19）
+
+    /** 隐藏 / 取消隐藏某个目录：只重算展示口径，不重扫盘 */
+    fun setFolderHidden(volumeId: String, path: String, hidden: Boolean) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                if (hidden) {
+                    db.hiddenFolderDao().upsert(HiddenFolderEntity(volumeId, path))
+                } else {
+                    db.hiddenFolderDao().delete(volumeId, path)
+                }
+            }
+            republish()
+            Lg.i("P0fix hidden=$hidden volume=$volumeId path=$path")
+        }
+    }
+
+    fun setShowHidden(enabled: Boolean) {
+        if (sortPrefs.showHidden == enabled) return
+        sortPrefs.showHidden = enabled
+        scope.launch { republish() }
+    }
+
+    /** 设置页改"显示视频"：文件夹页的张数/视频计数口径要跟着变，只重算展示 */
+    fun setShowVideos(enabled: Boolean) {
+        if (prefs.showVideos == enabled) return
+        prefs.showVideos = enabled
+        scope.launch { republish() }
+    }
+
+    fun setFolderSort(key: SortKey, ascending: Boolean) {
+        sortPrefs.folderSort = key
+        sortPrefs.folderAsc = ascending
+        scope.launch { republish() }
+    }
+
+    fun setPinned(volumeId: String, path: String, pinned: Boolean) {
+        sortPrefs.setPinned("$volumeId/$path", pinned)
+        scope.launch { republish() }
+    }
+
+    /** 设置页要显示"已隐藏 N 个文件夹"，只读一行 count，不重扫 */
+    suspend fun hiddenCount(): Int = withContext(Dispatchers.IO) { db.hiddenFolderDao().count() }
+
+    /** 展示口径变了：按库里的索引重排一次，不重新扫盘 */
+    private suspend fun republish() {
+        val mounted = withContext(Dispatchers.IO) {
+            runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+        }.map { it.id }.toSet()
+        publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = true)
+    }
 
     // ------------------------------------------------------------------ 全量刷新
 
@@ -263,14 +325,17 @@ class FolderRepository(
     private suspend fun readSnapshot(mountedIds: Set<String>): Snapshot {
         val volumes = db.volumeDao().all()
         val rows = db.folderIndexDao().all()
-        return buildSnapshot(volumes, rows, mountedIds)
+        val hidden = db.hiddenFolderDao().all()
+        return buildSnapshot(volumes, rows, hidden, mountedIds)
     }
 
     private fun buildSnapshot(
         volumes: List<VolumeEntity>,
         rows: List<FolderIndexEntity>,
+        hiddenRows: List<HiddenFolderEntity>,
         mountedIds: Set<String>,
     ): Snapshot {
+        val hiddenKeys = hiddenRows.mapTo(HashSet(hiddenRows.size)) { "${it.volumeId}/${it.path}" }
         val groups = volumes
             .filter { it.volumeId in mountedIds }
             .sortedWith(compareBy({ if (it.isRemovable) 1 else 0 }, { it.volumeId }))
@@ -279,7 +344,9 @@ class FolderRepository(
                     .filter { it.volumeId == volume.volumeId }
                     // §5.1：只有视频的目录默认不显示；开关打开后才进列表（不重扫库，只重算展示）
                     .filter { it.imageCount > 0 || (prefs.showVideoFolders && it.videoCount > 0) }
-                    .sortedWith(compareByDescending<FolderIndexEntity> { it.latestModified }.thenBy { it.path })
+                    // P0 规格表 R13：隐藏的目录默认不出现，打开"显示隐藏文件夹"才回来
+                    .filter { sortPrefs.showHidden || !hiddenKeys.contains("${it.volumeId}/${it.path}") }
+                    .let { sortFolders(it, hiddenKeys) }
                 if (folders.isEmpty()) null else VolumeGroup(volume, folders)
             }
         val totalImages = groups.sumOf { group -> group.folders.sumOf { it.imageCount } }
@@ -289,7 +356,33 @@ class FolderRepository(
             .sortedByDescending { it.latestModified }
             .flatMap { it.coverRefList() }
             .take(FolderAggregator.COVER_COUNT)
-        return Snapshot(groups, totalImages, totalVideos, allCoverRefs)
+        return Snapshot(groups, totalImages, totalVideos, allCoverRefs, hiddenRows.size, hiddenKeys)
+    }
+
+    /**
+     * 文件夹排序（P0 规格表 R19 / F7）：置顶优先，再按时间 / 名称 / 张数，升降序由用户在设置里选。
+     * 张数含视频：关掉视频混排时只算图片，和卡片上的计数口径保持一致。
+     */
+    private fun sortFolders(
+        folders: List<FolderIndexEntity>,
+        hiddenKeys: Set<String>,
+    ): List<FolderIndexEntity> {
+        val key = sortPrefs.folderSort
+        val ascending = sortPrefs.folderAsc
+        val byKey: Comparator<FolderIndexEntity> = when (key) {
+            SortKey.NAME -> compareBy<FolderIndexEntity> { it.displayName.lowercase() }
+            SortKey.COUNT, SortKey.SIZE -> compareBy<FolderIndexEntity> {
+                it.imageCount + if (prefs.showVideos) it.videoCount else 0
+            }
+            SortKey.TIME -> compareBy<FolderIndexEntity> { it.latestModified }
+        }.thenBy { it.path }
+        val ordered = if (ascending) byKey else byKey.reversed()
+        return folders.sortedWith(
+            // 隐藏的往后放（只有"显示隐藏"打开时才看得见），置顶的往前放
+            compareBy<FolderIndexEntity> { hiddenKeys.contains("${it.volumeId}/${it.path}") }
+                .thenByDescending { sortPrefs.isPinned("${it.volumeId}/${it.path}") }
+                .then(ordered),
+        )
     }
 
     private fun publish(snapshot: Snapshot, fromCache: Boolean) {
@@ -305,6 +398,11 @@ class FolderRepository(
             lastRefreshAt = lastRefreshAt,
             showVideos = prefs.showVideos,
             showVideoFolders = prefs.showVideoFolders,
+            showHidden = sortPrefs.showHidden,
+            hiddenCount = snapshot.hiddenCount,
+            hiddenKeys = snapshot.hiddenKeys,
+            folderSort = sortPrefs.folderSort,
+            folderAsc = sortPrefs.folderAsc,
         )
     }
 

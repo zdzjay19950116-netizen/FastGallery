@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P0 补救 R-04：网格页与文件夹页共用的排序对话框（文件夹页会把第三个选项改成"张数"） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="24dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="24dp">
+
+    <RadioGroup
+        android:id="@+id/sortGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <RadioButton
+            android:id="@+id/radioTime"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:checked="true"
+            android:text="@string/sort_time" />
+
+        <RadioButton
+            android:id="@+id/radioName"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="@string/sort_name" />
+
+        <RadioButton
+            android:id="@+id/radioSize"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="@string/sort_size" />
+    </RadioGroup>
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/sortAsc"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:text="@string/sort_asc" />
+</LinearLayout>
