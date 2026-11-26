@@ -96,6 +96,24 @@ class GridViewModel(
         loadNextPage(reset = false)
     }
 
+    /**
+     * P6：删除成功后同步内部列表。
+     *
+     * 为什么必须同步：Activity 先让 Adapter 局部摘项（保滚动位置），ViewModel 这边如果还留着
+     * 旧 item，下一次发状态就比 Adapter 条数多，render() 会误判成"列表变短"而整表重载。
+     *
+     * 只发一份与 Adapter 一致的快照，不改 cursor、不重载 —— 分页仍按原游标继续。
+     */
+    fun dropRefs(refs: Collection<String>) {
+        if (refs.isEmpty()) return
+        val target = if (refs is Set<String>) refs else refs.toHashSet()
+        val before = items.size
+        items.removeAll { target.contains(it.ref) }
+        if (items.size == before) return
+        _state.value = _state.value.copy(items = ArrayList(items))
+        Lg.i("P6 grid dropRefs removed=${before - items.size} left=${items.size}")
+    }
+
     private fun loadNextPage(reset: Boolean) {
         if (reset) {
             // 重载必须掐掉上一轮，否则旧任务的结果会在 clear() 之后被追加进来，列表出现重复项

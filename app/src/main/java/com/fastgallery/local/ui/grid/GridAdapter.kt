@@ -64,6 +64,9 @@ class GridAdapter(
 
     fun isSelected(position: Int): Boolean = items.getOrNull(position)?.let { selectedRefs.contains(it.ref) } == true
 
+    /** 删除用：把选中的项整批取出来（保持列表顺序，不交给 Set 打乱） */
+    fun selectedItems(): List<MediaItem> = items.filter { selectedRefs.contains(it.ref) }
+
     fun enterSelection(position: Int) {
         selectionMode = true
         val item = items.getOrNull(position) ?: return
@@ -107,6 +110,41 @@ class GridAdapter(
         selectionMode = false
         selectedRefs.clear()
         notifyDataSetChanged()
+    }
+
+    /**
+     * 删除成功后按 ref 摘项（§11.5「删除后不到位移列表」）。
+     *
+     * 只对连续段调 `notifyItemRangeRemoved`：RecyclerView 会自己把后面的项补上来，
+     * 滚动位置和未删项的绑定都不丢。绝不用 `notifyDataSetChanged` —— 那个会跳位置。
+     *
+     * 从后往前扫，保证删除时前面的下标仍然有效。
+     */
+    fun removeRefs(refs: Collection<String>): RemovedCount {
+        if (refs.isEmpty() || items.isEmpty()) return RemovedCount(0, 0)
+        val target = if (refs is Set<String>) refs else refs.toHashSet()
+        var images = 0
+        var videos = 0
+
+        var end = items.size - 1
+        while (end >= 0) {
+            if (!target.contains(items[end].ref)) {
+                end--
+                continue
+            }
+            var start = end
+            while (start > 0 && target.contains(items[start - 1].ref)) start--
+            for (index in start..end) {
+                if (items[index].isVideo) videos++ else images++
+            }
+            val count = end - start + 1
+            items.subList(start, end + 1).clear()
+            notifyItemRangeRemoved(start, count)
+            end = start - 1
+        }
+        selectedRefs.removeAll(target)
+        if (items.isEmpty()) selectionMode = false
+        return RemovedCount(images, videos)
     }
 
     fun notifyRangeChanged(firstVisible: Int, lastVisible: Int) {
@@ -223,4 +261,7 @@ class GridAdapter(
             binding.image.setImageDrawable(null)
         }
     }
+
+    /** 删掉的图片/视频各几条，用于修正副标题计数 */
+    data class RemovedCount(val images: Int, val videos: Int)
 }

@@ -270,3 +270,46 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 
 1. P6 删除闭环：长按多选 → `MediaStore.createDeleteRequest`（Android 11+）/ 卡上直删 → 删完刷新当前目录与文件夹计数；视频与图片同一套。
 2. 两个视频开关在 P6 设置页落地后，从溢出菜单挪进设置页。
+
+## P6 删除闭环（2026-11-26）
+
+**目标**：删除三条路径（回收站 / 全盘直删 / 系统确认框）、回收站页、设置页、权限矩阵；里程碑 M6 = 500 张批量删除达标。
+
+### 做了什么
+
+- 新增 `delete/DeleteEngine.kt`（唯一删除入口，分支顺序写死）、`DeleteContract.kt`（`DeleteMode` / `DeleteItem` / 8 种失败原因 / `DeleteOutcome`）、`DeleteBatching.kt`（collection 切分、id 解析、`_id IN` 拼装，纯函数可单测）、`TrashStore.kt`（`filesDir/trash/<yyyyMMdd>`、rename 优先、流拷贝兜底、同名加序号、7 天过期）、`MediaPaths.kt`（`content://` → 真实路径，DATA 列 + RELATIVE_PATH 重建两条退路）
+- Room v1 → v2：`trash_meta`、`pending_delete` 两张表，手写 `MIGRATION_1_2`，`folder_index` 不动；真机旧库升级通过（`db migrated 1 -> 2`）
+- 权限统一收 `core/permission/PermissionHelper.kt`：读权限 / 全盘访问 / `SYSTEM_DELETE_CHUNK=200`，UI 里不再出现 SDK_INT
+- 设置页 `SettingsActivity`：删除方式三选一（确认一次 / 直接删 / 移入回收站）、卡上不进回收站开关、最近删除入口（带条数）、权限状态与跳转
+- 最近删除页 `TrashActivity` + `TrashAdapter`：缩略图、名称、时间、大小、恢复、长按彻底删除、清空、空态
+- 网格：底部红色删除条、只弹一次确认框、系统确认框逐批 `ActivityResultLauncher<IntentSenderRequest>`、删完局部 `notifyItemRangeRemoved` + `dropRefs` 同步 + 立刻 `repository.refresh()`
+- 文件夹页溢出菜单加「设置」，说明条按优先级复用（部分授权 > 缺全盘权限）
+- 版本 `0.6.0-p6`；`p5-video` tag 补打（P6 回滚点）
+
+### 性能
+
+删除从"逐条 delete"改成"`_id IN (...)` 每 100 条 + 4 路并发"：800 张 7114ms → 500 张 1144ms、200 张 571ms、4 张 34ms、卡上 2 张 22ms。
+
+**偏差**：计划写 500 张 ≤1s，模拟器实测 1144ms 未达标。对照实验 —— 自己 `File.delete` 500 个文件要 2465ms，之后清库只要 5ms —— 说明瓶颈是虚拟 SD 的 unlink，不是我们的分批策略。真机待验；仪器测试断言放 1300ms 抓回归。
+
+### 跑过的验证
+
+- JVM：42 例 0 失败（新增 `DeleteBatchingTest` 6 例）
+- 仪器：`DeleteEngineBatchTest#delete500_batchedAndParallel` OK（500 张全删、`confirm=0 fail=0`）
+- 设备：删 5 项 134ms、副标题 5012→5007；回收站模式删 2 项 92ms、`trash moved` 两条、最近删除页恢复成功（文件回原路径、大小一致）、长按彻底删除清空；撤全盘权限后删 3 项 → 只弹 1 次系统框 `Allow 极速图库 to delete 3 photos?` → 允许后全删；删掉已加载的 200 张后自动补页（`left=0` 但网格重新铺满、副标题 4203→4003）；卡上 `SDAlbum` 删 2 项，目录 60→58 且 `folder_index` 同步
+
+### 顺手修的 bug
+
+- 没全盘权限 + 回收站模式时直接判 `NO_SOURCE`（"找不到原文件"）→ 现在降级成系统确认框
+- 删光已加载项后显示"空文件夹"→ 自动补页
+- 系统删除框按钮坐标按截图估算会点偏 60px，改 `uiautomator dump` 取真实 bounds
+
+### 遗留
+
+只读卡 / 拔卡删除只走了代码分支未构造实测；回收站 7 天过期只验逻辑；跨卷恢复未验；P5 两个视频开关仍留溢出菜单（P7 搬）。
+
+明细见 `docs/P6-删除与权限报告.md`，截图 `docs/screen/p6-*.png|jpg`。
+
+### 下一步
+
+P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删除复测）、只读卡/拔卡异常路径实测。

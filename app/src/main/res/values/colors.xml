@@ -7,4 +7,6 @@
     <!-- P3 网格 -->
     <color name="media_placeholder">#1A808080</color>
     <color name="selection_scrim">#66000000</color>
+    <!-- P6 删除按钮（危险操作统一用这个红） -->
+    <color name="delete_red">#D32F2F</color>
 </resources>

@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- P5：文件夹页设置——是否显示"只有视频的文件夹"（§5.1 默认不显示） -->
+<!-- P6：文件夹页设置入口（含 P5 的"显示只有视频的文件夹"） -->
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item
         android:id="@+id/action_show_video_folders"
         android:checkable="true"
         android:title="@string/menu_show_video_folders"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_settings"
+        android:title="@string/menu_settings"
         app:showAsAction="never" />
 </menu>

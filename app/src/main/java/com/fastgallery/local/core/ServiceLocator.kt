@@ -5,9 +5,12 @@ import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
+import com.fastgallery.local.data.prefs.DeletePrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
 import com.fastgallery.local.data.repo.FolderRepository
 import com.fastgallery.local.data.repo.GridRepository
+import com.fastgallery.local.delete.DeleteEngine
+import com.fastgallery.local.delete.TrashStore
 import com.fastgallery.local.image.CoverLoader
 import com.fastgallery.local.image.ThumbnailLoader
 
@@ -24,10 +27,23 @@ object ServiceLocator {
     /** P5：两个视频开关（SharedPreferences）。全 App 一个实例，改了立即被两个 Repository 读到 */
     val viewPrefs: ViewPrefs by lazy { ViewPrefs(appContext) }
 
+    /** P6：删除方式 / 卡上是否进回收站（与浏览开关分开一个文件） */
+    val deletePrefs: DeletePrefs by lazy { DeletePrefs(appContext) }
+
     val coverLoader: CoverLoader by lazy { CoverLoader(appContext) }
 
     /** P3：网格缩略图三级缓存。全 App 共用一个，跨目录复用命中率才高 */
     val thumbnailLoader: ThumbnailLoader by lazy { ThumbnailLoader(appContext) }
+
+    /** P6：私有回收站（元数据在 Room，文件在 filesDir/trash） */
+    private val trashStore: TrashStore by lazy {
+        TrashStore(appContext, database.trashMetaDao())
+    }
+
+    /** P6：删除的唯一入口。全 App 一个实例，三条路径的分支判断只在这里发生 */
+    val deleteEngine: DeleteEngine by lazy {
+        DeleteEngine(appContext, database, trashStore, deletePrefs)
+    }
 
     /** P3：网格页数据源（内置卷走 MediaStore 分页，卡走直扫；P5 起按开关并入视频源） */
     val gridRepository: GridRepository by lazy {

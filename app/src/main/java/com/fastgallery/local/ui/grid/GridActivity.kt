@@ -1,12 +1,19 @@
 package com.fastgallery.local.ui.grid
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -16,9 +23,18 @@ import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.permission.PermissionHelper
+import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ActivityGridBinding
+import com.fastgallery.local.delete.DeleteFailureReason
+import com.fastgallery.local.delete.DeleteItem
+import com.fastgallery.local.delete.DeleteMode
+import com.fastgallery.local.delete.DeleteOutcome
 import com.fastgallery.local.media.VideoLauncher
+import com.fastgallery.local.ui.trash.TrashActivity
 import com.fastgallery.local.ui.viewer.ViewerActivity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -26,8 +42,8 @@ import kotlinx.coroutines.launch
 /**
  * 网格页（§11.3）：一个文件夹或"全部照片"的缩略图墙。
  *
- * P3 只做浏览 + 多选，不做删除（P6）、不做查看器（P4）；
- * 视频与动图也还没接（P5 / P4），网格里一律只显示首帧。
+ * P3 浏览 + 多选，P4 查看器，P5 视频，P6 删除闭环：
+ * 长按多选 → 底部删除条 → 确认（可关）→ 直删 / 系统确认框 / 进回收站 → 按 ref 局部摘项。
  */
 class GridActivity : AppCompatActivity() {
 
@@ -64,6 +80,34 @@ class GridActivity : AppCompatActivity() {
     private var pendingExternalRefresh = false
 
     private lateinit var scrollListener: RecyclerView.OnScrollListener
+
+    // ------------------------------------------------------------------ P6 删除状态
+
+    private var deleting = false
+
+    /** 系统确认框的批次队列：每批 ≤200（§9.2），逐批弹，用户取消就整条停下 */
+    private data class SystemBatch(val request: IntentSenderRequest, val items: List<DeleteItem>)
+
+    private val systemBatches = ArrayDeque<SystemBatch>()
+    private val systemConfirmed = ArrayList<DeleteItem>()
+    private var systemCancelled = false
+
+    private val systemDeleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val batch = systemBatches.removeFirstOrNull()
+            if (result.resultCode == Activity.RESULT_OK && batch != null) {
+                systemConfirmed.addAll(batch.items)
+            } else {
+                systemCancelled = true
+                systemBatches.clear()
+            }
+            val next = systemBatches.firstOrNull()
+            if (next != null) {
+                runCatching { systemDeleteLauncher.launch(next.request) }.onFailure { onSystemFlowFinished() }
+            } else {
+                onSystemFlowFinished()
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,13 +176,18 @@ class GridActivity : AppCompatActivity() {
         binding.toolbar.inflateMenu(R.menu.menu_grid)
         binding.toolbar.menu.findItem(R.id.action_show_videos).isChecked = viewModel.showVideos
         binding.toolbar.setOnMenuItemClickListener { item ->
-            if (item.itemId == R.id.action_show_videos) {
-                item.isChecked = !item.isChecked
-                val enabled = item.isChecked
-                reloadKeepingPosition { viewModel.setShowVideos(enabled) }
-                true
-            } else {
-                false
+            when (item.itemId) {
+                R.id.action_show_videos -> {
+                    item.isChecked = !item.isChecked
+                    val enabled = item.isChecked
+                    reloadKeepingPosition { viewModel.setShowVideos(enabled) }
+                    true
+                }
+                R.id.action_trash -> {
+                    startActivity(Intent(this, TrashActivity::class.java))
+                    true
+                }
+                else -> false
             }
         }
         binding.toolbar.setNavigationOnClickListener {
@@ -149,6 +198,7 @@ class GridActivity : AppCompatActivity() {
             }
         }
         binding.selectAll.setOnClickListener { toggleSelectAll() }
+        binding.deleteSelected.setOnClickListener { onDeleteClick() }
         binding.emptyBack.setOnClickListener { finish() }
 
         onBackPressedDispatcher.addCallback(
@@ -265,12 +315,18 @@ class GridActivity : AppCompatActivity() {
             }
             // 多选态下把溢出菜单收起来，否则和"全选"挤在同一个角落
             binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = false
+            binding.toolbar.menu.findItem(R.id.action_trash)?.isVisible = false
+            // 删除按钮放在下半屏，单手够得到（§11.5）
+            binding.deleteBar.visibility = View.VISIBLE
+            binding.deleteSelected.isEnabled = adapter.selectedCount() > 0 && !deleting
         } else {
             binding.toolbar.title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
                 .ifBlank { getString(R.string.grid_title) }
             binding.toolbar.subtitle = subtitleText()
             binding.selectAll.visibility = View.GONE
             binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = true
+            binding.toolbar.menu.findItem(R.id.action_trash)?.isVisible = true
+            binding.deleteBar.visibility = View.GONE
         }
     }
 
@@ -315,6 +371,204 @@ class GridActivity : AppCompatActivity() {
         adapter.exitSelection()
         syncSelectionUi()
     }
+
+    // ------------------------------------------------------------------ P6 删除
+
+    private fun onDeleteClick() {
+        if (deleting) return
+        val selected = adapter.selectedItems()
+        if (selected.isEmpty()) return
+        val items = selected.map { it.toDeleteItem() }
+        val mode = ServiceLocator.deletePrefs.mode
+        if (mode == DeleteMode.CONFIRM) {
+            confirmDelete(items, mode)
+        } else {
+            performDelete(items, mode)
+        }
+    }
+
+    /** 只弹一次确认框（§9.2 降级路径的验收口径也是"只弹一次"） */
+    private fun confirmDelete(items: List<DeleteItem>, mode: DeleteMode) {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.delete_confirm_title, items.size))
+            .setMessage(R.string.delete_confirm_message)
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> performDelete(items, mode) }
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
+            ContextCompat.getColor(this, R.color.delete_red),
+        )
+    }
+
+    private fun performDelete(items: List<DeleteItem>, mode: DeleteMode) {
+        if (deleting || items.isEmpty()) return
+        deleting = true
+        binding.deleteSelected.isEnabled = false
+
+        // 卡上不进回收站：只在回收站模式下提示一次（§9.6）
+        val prefs = ServiceLocator.deletePrefs
+        if (mode == DeleteMode.TRASH && prefs.skipTrashOnRemovable && !prefs.cardTrashHintShown &&
+            items.any { it.isRemovable }
+        ) {
+            prefs.cardTrashHintShown = true
+            Toast.makeText(this, R.string.delete_card_no_trash, Toast.LENGTH_SHORT).show()
+        }
+
+        lifecycleScope.launch {
+            val outcome = ServiceLocator.deleteEngine.delete(items, mode)
+            deleting = false
+            binding.deleteSelected.isEnabled = adapter.selectedCount() > 0
+
+            if (outcome.removed.isNotEmpty()) {
+                // 先摘项再复查：500 张的手感全靠这一步不等 1 秒
+                applyRemoved(outcome.removed.map { it.ref }.toHashSet())
+            }
+            report(outcome)
+            if (outcome.needsConfirm.isNotEmpty()) {
+                startSystemDelete(outcome.needsConfirm)
+            } else {
+                verifyInBackground(outcome.removed)
+            }
+        }
+    }
+
+    /** 删完立刻从列表里摘掉：Adapter 局部删除 + ViewModel 同步 + 文件夹计数刷新（§9.3 第 4 条） */
+    private fun applyRemoved(refs: Set<String>) {
+        if (refs.isEmpty()) return
+        val removed = adapter.removeRefs(refs)
+        totalCount = (totalCount - removed.images).coerceAtLeast(0)
+        totalVideoCount = (totalVideoCount - removed.videos).coerceAtLeast(0)
+        // ViewModel 必须同步，否则下一次发状态会被当成"列表变短"整表重载
+        viewModel.dropRefs(refs)
+        adapter.exitSelection()
+        binding.toolbar.subtitle = subtitleText()
+        binding.emptyState.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        // 目录计数别等 ContentObserver 的 300ms 防抖，这里主动重扫一次
+        ServiceLocator.repository.refresh()
+        syncSelectionUi()
+        // 删掉的正好是已加载的全部：再拉一页回来，否则用户会看到"空文件夹"却其实还有图
+        if (adapter.itemCount == 0 && totalCount > 0) {
+            reloadKeepingPosition { viewModel.reload() }
+        }
+    }
+
+    private fun report(outcome: DeleteOutcome) {
+        when {
+            outcome.trashedIds.isNotEmpty() -> {
+                val ids = outcome.trashedIds.toList()
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.delete_trashed, outcome.removed.size),
+                    Snackbar.LENGTH_LONG,
+                ).setAction(R.string.delete_undo) { undoTrash(ids) }.show()
+            }
+            outcome.removed.isNotEmpty() -> Snackbar.make(
+                binding.root,
+                getString(R.string.delete_done, outcome.removed.size),
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+
+        if (outcome.failures.isNotEmpty()) {
+            val failed = outcome.failures.map { it.item }
+            val reason = outcome.failures.groupingBy { it.reason }.eachCount()
+                .maxByOrNull { it.value }?.key ?: DeleteFailureReason.UNKNOWN
+            Snackbar.make(
+                binding.root,
+                getString(R.string.delete_failed, failed.size, reasonText(reason)),
+                Snackbar.LENGTH_LONG,
+            ).setAction(R.string.delete_retry) { performDelete(failed, ServiceLocator.deletePrefs.mode) }.show()
+        }
+    }
+
+    private fun reasonText(reason: DeleteFailureReason): String = getString(
+        when (reason) {
+            DeleteFailureReason.NO_PERMISSION -> R.string.delete_reason_no_permission
+            DeleteFailureReason.READ_ONLY -> R.string.delete_reason_read_only
+            DeleteFailureReason.UNMOUNTED -> R.string.delete_reason_unmounted
+            DeleteFailureReason.OCCUPIED -> R.string.delete_reason_occupied
+            DeleteFailureReason.ROM_BLOCKED -> R.string.delete_reason_rom
+            DeleteFailureReason.NO_SOURCE -> R.string.delete_reason_no_source
+            DeleteFailureReason.UNVERIFIED -> R.string.delete_reason_unverified
+            DeleteFailureReason.UNKNOWN -> R.string.delete_reason_unknown
+        },
+    )
+
+    /** 没有全盘权限 / 被 ROM 拦：改走系统确认框，每批 200 个 URI */
+    private fun startSystemDelete(items: List<DeleteItem>) {
+        val senders = ServiceLocator.deleteEngine.systemDeleteRequests(items)
+        if (senders.isEmpty()) {
+            Snackbar.make(binding.root, R.string.delete_no_system_request, Snackbar.LENGTH_LONG).show()
+            return
+        }
+        val batches = items.filter { it.isContent }.chunked(PermissionHelper.SYSTEM_DELETE_CHUNK)
+        systemBatches.clear()
+        systemConfirmed.clear()
+        systemCancelled = false
+        batches.forEachIndexed { index, batch ->
+            val sender = senders.getOrNull(index) ?: return@forEachIndexed
+            systemBatches.addLast(SystemBatch(IntentSenderRequest.Builder(sender).build(), batch))
+        }
+        val first = systemBatches.firstOrNull() ?: return
+        runCatching { systemDeleteLauncher.launch(first.request) }.onFailure {
+            systemBatches.clear()
+            Snackbar.make(binding.root, R.string.delete_no_system_request, Snackbar.LENGTH_LONG).show()
+        }
+    }
+
+    private fun onSystemFlowFinished() {
+        val confirmed = systemConfirmed.toList()
+        systemConfirmed.clear()
+        val cancelled = systemCancelled
+        systemCancelled = false
+        if (confirmed.isNotEmpty()) {
+            applyRemoved(confirmed.map { it.ref }.toHashSet())
+            Snackbar.make(
+                binding.root,
+                getString(R.string.delete_done, confirmed.size),
+                Snackbar.LENGTH_SHORT,
+            ).show()
+            verifyInBackground(confirmed)
+        }
+        if (cancelled) {
+            Snackbar.make(binding.root, R.string.delete_cancelled, Snackbar.LENGTH_SHORT).show()
+        }
+        syncSelectionUi()
+    }
+
+    /** 1 秒后按 id 复查（§9.3）：其实没删掉的再拉回列表，不要给用户"以为删了"的错觉 */
+    private fun verifyInBackground(items: List<DeleteItem>) {
+        if (items.isEmpty()) return
+        lifecycleScope.launch {
+            val survivors = ServiceLocator.deleteEngine.verify(items)
+            if (survivors.isEmpty()) return@launch
+            reloadKeepingPosition { viewModel.reload() }
+            Snackbar.make(
+                binding.root,
+                getString(R.string.delete_unverified, survivors.size),
+                Snackbar.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private fun undoTrash(ids: List<Long>) {
+        lifecycleScope.launch {
+            val restored = ServiceLocator.deleteEngine.restore(ids)
+            if (restored > 0) {
+                reloadKeepingPosition { viewModel.reload() }
+                ServiceLocator.repository.refresh()
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.trash_restored, restored),
+                    Snackbar.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun MediaItem.toDeleteItem(): DeleteItem =
+        DeleteItem(ref = ref, name = name, volumeId = volumeId, isRemovable = isRemovable, isVideo = isVideo)
 
     // ------------------------------------------------------------------ 列数 / 尺寸
 

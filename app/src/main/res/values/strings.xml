@@ -49,4 +49,69 @@
     <string name="video_no_handler">没有可用的视频播放器，请先安装一个能播放视频的应用</string>
     <string name="video_play">播放视频</string>
     <string name="video_badge">视频</string>
+
+    <!-- P6 删除 -->
+    <string name="grid_delete">删除</string>
+    <string name="delete_confirm_title">删除 %1$d 项？</string>
+    <string name="delete_confirm_message">删除后无法恢复。</string>
+    <string name="delete_cancel">取消</string>
+    <string name="delete_confirm_ok">删除</string>
+    <string name="delete_done">已删除 %1$d 项</string>
+    <string name="delete_trashed">已移入回收站 %1$d 项</string>
+    <string name="delete_undo">撤销</string>
+    <string name="delete_retry">重试</string>
+    <string name="delete_failed">%1$d 项删除失败：%2$s</string>
+    <string name="delete_reason_no_permission">无删除权限</string>
+    <string name="delete_reason_read_only">存储卡为只读</string>
+    <string name="delete_reason_unmounted">存储卡已移除</string>
+    <string name="delete_reason_occupied">文件被占用</string>
+    <string name="delete_reason_rom">系统拦截</string>
+    <string name="delete_reason_no_source">找不到原文件</string>
+    <string name="delete_reason_unverified">删除未生效</string>
+    <string name="delete_reason_unknown">未知错误</string>
+    <string name="delete_cancelled">已取消删除</string>
+    <string name="delete_unverified">%1$d 项实际没有删掉，已拉回列表</string>
+    <string name="delete_no_system_request">无法发起系统删除确认，请检查读取权限</string>
+    <string name="delete_card_no_trash">SD 卡上的文件直接删除，不进回收站</string>
+
+    <!-- P6 最近删除 -->
+    <string name="trash_title">最近删除</string>
+    <string name="trash_title_count">最近删除（%1$d）</string>
+    <string name="trash_empty">回收站是空的</string>
+    <string name="trash_restore">恢复</string>
+    <string name="trash_restored">已恢复 %1$d 项</string>
+    <string name="trash_restore_failed">恢复失败，原文件夹可能已不存在</string>
+    <string name="trash_clear">清空回收站</string>
+    <string name="trash_clear_confirm">清空回收站里 %1$d 项？清空后无法恢复。</string>
+    <string name="trash_delete_confirm">彻底删除「%1$s」？删除后无法恢复。</string>
+    <string name="trash_clear_done">已彻底删除 %1$d 项</string>
+    <string name="trash_item_info">%1$s · %2$s</string>
+    <string name="trash_item_desc">回收站缩略图</string>
+    <string name="trash_keep_hint">回收站保留 7 天，到期自动清理</string>
+    <string name="menu_trash">最近删除</string>
+
+    <!-- P6 设置 -->
+    <string name="settings_title">设置</string>
+    <string name="menu_settings">设置</string>
+    <string name="settings_section_delete">删除</string>
+    <string name="settings_delete_mode">删除方式</string>
+    <string name="settings_mode_confirm">删除前确认</string>
+    <string name="settings_mode_direct">直接删除（不确认）</string>
+    <string name="settings_mode_trash">移入回收站（可恢复）</string>
+    <string name="settings_skip_trash_card">SD 卡 / U 盘删除不进回收站</string>
+    <string name="settings_skip_trash_card_desc">卡上没有回收站，跨卷搬运动会卡住十几秒，默认直接删</string>
+    <string name="settings_trash_entry">最近删除</string>
+    <string name="settings_trash_count">最近删除（%1$d）</string>
+    <string name="settings_section_permission">权限</string>
+    <string name="settings_read_permission">读取照片和视频</string>
+    <string name="settings_read_granted">已授权</string>
+    <string name="settings_read_partial">仅授权了部分照片</string>
+    <string name="settings_read_denied">未授权</string>
+    <string name="settings_all_files">所有文件访问（加速删除）</string>
+    <string name="settings_all_files_on">已开启</string>
+    <string name="settings_all_files_off">未开启，删除会走系统确认框</string>
+    <string name="settings_grant">授权</string>
+    <string name="settings_open">去开启</string>
+    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_partial_banner">当前只显示你授权的照片，点此授权全部</string>
 </resources>

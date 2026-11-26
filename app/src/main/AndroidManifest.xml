@@ -51,6 +51,15 @@
             android:exported="false"
             android:parentActivityName=".ui.grid.GridActivity"
             android:theme="@style/Theme.FastGallery.Viewer" />
+        <!-- P6 设置页与最近删除 -->
+        <activity
+            android:name=".ui.settings.SettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.folders.FoldersActivity" />
+        <activity
+            android:name=".ui.trash.TrashActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.folders.FoldersActivity" />
 
         <!--
             P5：卡上的视频交给外部播放器只能走 content://（禁止 file://）。

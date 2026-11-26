@@ -1,5 +1,6 @@
 package com.fastgallery.local.ui.folders
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
@@ -14,17 +15,21 @@ import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.permission.PermissionGate
+import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.repo.FoldersUiState
 import com.fastgallery.local.databinding.ActivityFoldersBinding
 import com.fastgallery.local.ui.grid.GridActivity
+import com.fastgallery.local.ui.settings.SettingsActivity
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * P2 的文件夹页：只列"有图片的文件夹"，按卷分组，四宫格拼贴封面。
- * 网格页（点进去看缩略图墙）是 P3，这里点了只给提示，不做任何预埋。
+ * 首屏文件夹页：只列"有图片的文件夹"，按卷分组，四宫格拼贴封面。
+ *
+ * P6 只加了两个入口：溢出菜单的「设置」、以及 Android 14「仅选择部分照片」的说明条（§9.4）。
+ * 文件夹卡片本身的交互一行没改。
  */
 class FoldersActivity : AppCompatActivity() {
 
@@ -66,19 +71,22 @@ class FoldersActivity : AppCompatActivity() {
         )
         binding.recycler.adapter = adapter
 
-        binding.permissionBanner.setOnClickListener { openAllFilesSettings() }
-
-        // P5：唯一的一个文件夹页设置，先放溢出菜单；P6 上设置页后挪过去
+        // P6：设置页（删除方式 / 权限状态 / 最近删除入口）
         binding.toolbar.inflateMenu(R.menu.menu_folders)
         binding.toolbar.menu.findItem(R.id.action_show_video_folders).isChecked =
             ServiceLocator.viewPrefs.showVideoFolders
         binding.toolbar.setOnMenuItemClickListener { item ->
-            if (item.itemId == R.id.action_show_video_folders) {
-                item.isChecked = !item.isChecked
-                viewModel.setShowVideoFolders(item.isChecked)
-                true
-            } else {
-                false
+            when (item.itemId) {
+                R.id.action_show_video_folders -> {
+                    item.isChecked = !item.isChecked
+                    viewModel.setShowVideoFolders(item.isChecked)
+                    true
+                }
+                R.id.action_settings -> {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    true
+                }
+                else -> false
             }
         }
 
@@ -118,8 +126,7 @@ class FoldersActivity : AppCompatActivity() {
         } else {
             getString(R.string.empty_no_permission)
         }
-        binding.permissionBanner.visibility =
-            if (state.needsAllFilesAccess && PermissionGate.hasReadPermission(this)) View.VISIBLE else View.GONE
+        refreshBanner(state)
         refreshEmptyAction()
 
         if (!firstRenderLogged && !state.loading) {
@@ -130,6 +137,30 @@ class FoldersActivity : AppCompatActivity() {
                         "folders=${state.groups.sumOf { it.folders.size }} images=${state.totalImages}",
                 )
             }
+        }
+    }
+
+    /**
+     * 一条说明条按优先级复用（避免首屏堆两条横幅）：
+     * 1. Android 14 只授权了部分照片 → 点一下重新申请完整权限（§9.4）
+     * 2. 有读取权限但缺「所有文件访问」→ 点一下去开启（卡内文件读不到，§5.5）
+     */
+    private fun refreshBanner(state: FoldersUiState) {
+        val hasRead = PermissionGate.hasReadPermission(this)
+        when {
+            hasRead && PermissionHelper.isPartialPhotoAccess(this) -> {
+                binding.permissionBanner.visibility = View.VISIBLE
+                binding.permissionBanner.setText(R.string.settings_partial_banner)
+                binding.permissionBanner.setOnClickListener {
+                    permissionLauncher.launch(PermissionHelper.fullReadPermissions())
+                }
+            }
+            hasRead && state.needsAllFilesAccess -> {
+                binding.permissionBanner.visibility = View.VISIBLE
+                binding.permissionBanner.setText(R.string.banner_all_files)
+                binding.permissionBanner.setOnClickListener { openAllFilesSettings() }
+            }
+            else -> binding.permissionBanner.visibility = View.GONE
         }
     }
 
