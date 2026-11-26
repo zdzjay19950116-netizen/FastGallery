@@ -484,3 +484,47 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 1. 生成 `F:\AndroidDev\keystore\fastgallery.jks` + 填 `keystore.properties` → 出正式签名包 → 回填 SHA-256（**keystore 务必备份两份**）
 2. 插一台 Android 12–16 真机，按 `docs/P7交接.md` §3 清 R-01~R-07 与四个性能数字
 3. 若确实要小包：另开一轮做 decoder-only 方案（P9），必须重验 9 格式
+---
+
+## P9 正式签名包（2026-11-26）
+
+**口径**：把 P8 留下的"只有 unsigned 包、keystore 待用户生成"这条尾巴闭合。只做签名与打包验证，**不改任何业务代码**（除 versionCode/versionName）。
+报告：`docs/P9-签名交付报告.md`；测试报告新增 §9 复验结论。
+
+### 做了什么
+
+| 项 | 落地 |
+|---|---|
+| keystore | `F:\AndroidDev\keystore\fastgallery.jks`（PKCS12 / RSA 2048 / alias `fastgallery` / 36500 天），副本 `fastgallery.jks.bak`；口令留档 `keystore\签名口令.txt`（均不进 git） |
+| 签名配置 | 工程根 `keystore.properties`（`storeFile` 写**绝对路径** `F:/AndroidDev/keystore/fastgallery.jks`），复用 P8 的 `hasSigning` 逻辑 |
+| 版本 | `versionCode 9` / `versionName 0.9.0-p9` |
+| 产物 | `F:\AndroidDev\deliverables\0.9.0-p9\`：universal 28,474,279B（`2736cc45…040cf`）、arm64 16,105,628B（`e62b42fa…3d88`）、x86-test 45,602,991B（只给模拟器） |
+| 证书指纹 | SHA-256 `87864a78a226ecd740b528bb8e40991851475c4d2a5c9ccf81ea68298e012910`（三个包一致），APK 签名方案 v2 |
+
+### 实测（emulator-5554 / API 36）
+
+- `apksigner verify --print-certs`：universal / arm64 / x86 三个包全部 `Verifies`，证书指纹一致
+- 先卸载旧的 debug 签名包再装签名包：成功，`versionName=0.9.0-p9`、`signatures version:2`；再次 `install -r` 走正常覆盖升级
+- 首屏：全部照片 14958 张 · 1 视频；根目录 20 / Camera 4002 / P4Test 7 / Album_11 60 张，四宫格封面正常（`docs/screen/p9-signed-home.png`）
+- 格式角标（验 R8 没误删解码器）：P4Test 7 张里 GIF / 动图 AVIF / APNG / 动图 WEBP 带角标，静态 AVIF（含 10bit）与 HEIC 无角标（`docs/screen/p9-signed-formats.png`）
+- `logcat -b crash` 无 `com.fastgallery.local` 记录
+
+### 踩坑（两条新的）
+
+1. `keystore.properties` 里 `../keystore/...` 被 `rootProject.file()` 解析到 `F:\AndroidDev\projects\keystore\`，构建 `validateSigningRelease FAILED`；改绝对路径才通
+2. PowerShell `Set-Content -Encoding UTF8` 会写 BOM，Java `Properties` 把首键名读成 `\uFEFFstoreFile` → `hasSigning=false`、**静默出 unsigned 包**；改用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))`
+
+（另：过程中模拟器的 permission controller 与 system 进程各 ANR 一次，重启模拟器后全部复验通过，与本 App 无关。）
+
+### 没做的 / 卡点
+
+1. 真机矩阵、500 张删除计时、真机冷启动、120Hz 掉帧、真实热插拔、国产 ROM —— 沿用 P7/P8 欠账，一条没清
+2. 包体仍 15.36MB（arm64）/ 27.15MB（universal），P9 不碰解码器
+3. R-08 / R-09 仍未闭合
+4. 签名方案只有 v2（minSdk 30 够用；要 v3 需在 Gradle 打开 v3 开关重签）
+
+### 下一步
+
+1. 把 `fastgallery.jks` + `签名口令.txt` 备份到网盘（**丢了就永远无法覆盖升级**）
+2. 用 `FastGallery-0.9.0-p9-arm64.apk` 装到真机，按 `docs/P7交接.md` §3 清 R-01~R-07 与四个性能数字
+3. 要压到 <10MB 再单开一轮 decoder-only（原计划里的 P9-alt，需重验 9 格式）

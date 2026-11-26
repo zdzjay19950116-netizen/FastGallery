@@ -56,7 +56,19 @@ release 已开 `isMinifyEnabled + isShrinkResources`（R8），JNI 相关 keep �
 
 签名文件丢了就**永远无法覆盖升级**，只能卸载重装、丢数据。请备份两份，其中一份放网盘。
 
-### 4.1 生成 keystore（只做一次）
+**现状（P9，2026-11-26 已生成，日常不需要再生成）**
+
+| 项 | 值 |
+|---|---|
+| keystore | `F:\AndroidDev\keystore\fastgallery.jks`（另有同目录 `fastgallery.jks.bak`） |
+| alias | `fastgallery` |
+| 口令 | `F:\AndroidDev\keystore\签名口令.txt`（**不进 git**，备份 jks 时一起带走） |
+| 证书 SHA-256 | `87864a78a226ecd740b528bb8e40991851475c4d2a5c9ccf81ea68298e012910` |
+| 证书 SHA-1 | `ea9ada420f695f3180eadee68f6e7e000cd786d0` |
+
+工程根目录已有 `keystore.properties`（被 `.gitignore` 忽略），四项齐全 → `assembleRelease` 直接出签名包。
+
+### 4.1 生成 keystore（**只在换机/重装丢文件时才做；重新生成等于换签名，所有用户必须卸载重装**）
 
 ```powershell
 $env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"
@@ -66,7 +78,7 @@ keytool -genkeypair -v -keystore F:\AndroidDev\keystore\fastgallery.jks `
   -dname "CN=FastGallery, OU=Personal, O=Local, L=Chongqing, ST=Chongqing, C=CN"
 ```
 
-### 4.2 填 keystore.properties（在工程根目录，已被 .gitignore 忽略）
+### 4.2 keystore.properties（在工程根目录，已被 .gitignore 忽略）
 
 ```properties
 storeFile=F:/AndroidDev/keystore/fastgallery.jks
@@ -75,6 +87,9 @@ keyAlias=fastgallery
 keyPassword=<和上面一致>
 ```
 
+**`storeFile` 必须写绝对路径**：`rootProject.file()` 不是按工程根目录解析的，写 `../keystore/...` 会去找 `F:\AndroidDev\projects\keystore\...` 然后构建失败。
+另外这个文件必须存成**无 BOM 的 UTF-8/ASCII**（PowerShell 的 `Set-Content -Encoding UTF8` 会带 BOM，首键名读不到，构建静默退回 unsigned 包）。
+
 四项齐全后，`.\gradlew.bat :app:assembleRelease` 会直接产出已签名的 `app-release.apk`；四项没齐不会报错，只是继续出未签名包。
 
 ### 4.3 不想动 Gradle 时，也可以手工签
@@ -82,13 +97,13 @@ keyPassword=<和上面一致>
 ```powershell
 F:\AndroidDev\sdk\build-tools\36.0.0\apksigner.bat sign `
   --ks F:\AndroidDev\keystore\fastgallery.jks --ks-key-alias fastgallery `
-  --out FastGallery-0.8.0-universal.apk FastGallery-0.8.0-universal-unsigned.apk
+  --out FastGallery-0.9.0-p9-universal.apk FastGallery-0.9.0-p9-universal-unsigned.apk
 ```
 
 校验与取指纹：
 
 ```powershell
-apksigner.bat verify --print-certs FastGallery-0.8.0-universal.apk
+apksigner.bat verify --print-certs FastGallery-0.9.0-p9-universal.apk
 ```
 
 ## 5. 安装与首次授权
@@ -150,5 +165,6 @@ docs/                     行为规格表、架构说明、测试报告、各阶
 | `docs/架构说明.md` | 分层、数据流、三级缓存、删除三路径 |
 | `docs/测试报告.md` | 机型矩阵、9 类格式验收、性能数据、欠账 |
 | `docs/P8-交付报告.md` | 打包改动、体积构成、SHA-256、验收对照 |
+| `docs/P9-签名交付报告.md` | 正式 keystore、证书指纹、三个签名包的体积与 SHA-256、升级注意 |
 | `docs/P1`–`P7-*.md` | 各阶段实施与实测报告 |
 | `docs/progress.md` | 逐阶段流水账（做了什么/没做什么/下一步） |
