@@ -35,6 +35,7 @@ import com.fastgallery.local.databinding.ActivityFoldersBinding
 import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
 import com.fastgallery.local.delete.DeleteMode
+import com.fastgallery.local.ui.common.SwipeSelectController
 import com.fastgallery.local.ui.grid.GridActivity
 import com.fastgallery.local.ui.settings.SettingsActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -109,9 +110,22 @@ class FoldersActivity : AppCompatActivity() {
             coverCellSize = coverCellSize(spanCount),
             allPhotosCellSize = dp(ALL_PHOTOS_COVER_DP) / 2,
             onCardClick = { card -> onCardClicked(card) },
-            onCardLongClick = { card, _ -> onCardLongClicked(card) },
         )
         binding.recycler.adapter = adapter
+
+        // R2：长按 / 滑动选择 / 边缘自动滚动交给通用控制器（与网格页同一套）。
+        // 长按不再由卡片的 OnLongClickListener 处理，否则会和拖选抢触摸。
+        binding.recycler.addOnItemTouchListener(
+            SwipeSelectController(
+                context = this,
+                recycler = binding.recycler,
+                isSelectionMode = { viewModel.state.value.selectedKeys.isNotEmpty() },
+                isSelectable = { position -> adapter.keyAt(position) != null },
+                onEnterSelection = { position -> enterSelectionAt(position) },
+                onSelectRange = { anchor, position -> addRangeSelection(anchor, position) },
+                onSelectionChanged = { syncSelectionBar() },
+            ),
+        )
 
         // P6：设置页（删除方式 / 权限状态 / 最近删除入口）
         binding.toolbar.inflateMenu(R.menu.menu_folders)
@@ -416,10 +430,33 @@ class FoldersActivity : AppCompatActivity() {
         viewModel.toggleSelected(card.key, adapter.selectableKeys())
     }
 
-    /** 长按：进入多选并选中这张；已经是多选态则切换选中 */
-    private fun onCardLongClicked(card: FolderListItem.Card) {
-        if (card.allPhotos) return
-        viewModel.toggleSelected(card.key, adapter.selectableKeys())
+    /** R2：长按进入多选并选中这张（控制器只在"还不是多选态"时调用） */
+    private fun enterSelectionAt(position: Int) {
+        val key = adapter.keyAt(position) ?: return
+        viewModel.toggleSelected(key, adapter.selectableKeys())
+        syncSelectionBar()
+    }
+
+    /**
+     * R2 滑动选择：手指划过的区间整段加进选中（与网格页同一口径：只加不减）。
+     * Adapter 已经把勾选样式就地刷新，这里只负责把 key 写回 [FoldersUiState.selectedKeys]。
+     */
+    private fun addRangeSelection(anchor: Int, position: Int) {
+        val added = adapter.selectRange(anchor, position)
+        if (added.isEmpty()) return
+        viewModel.setSelectedKeys(viewModel.state.value.selectedKeys + added)
+        syncSelectionBar()
+    }
+
+    /** 拖动时先把顶栏计数与操作栏刷掉，别等下一帧 state 回灌 */
+    private fun syncSelectionBar() {
+        val count = viewModel.state.value.selectedKeys.size
+        binding.toolbar.title = if (count == 0) {
+            getString(R.string.folders_title)
+        } else {
+            getString(R.string.folder_selected_count, count)
+        }
+        binding.selectionBar.root.visibility = if (count == 0) View.GONE else View.VISIBLE
     }
 
     private fun selectedCards(): List<FolderListItem.Card> {

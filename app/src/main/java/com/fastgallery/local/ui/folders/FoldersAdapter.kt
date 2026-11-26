@@ -30,7 +30,6 @@ class FoldersAdapter(
     private val coverCellSize: Int,
     private val allPhotosCellSize: Int,
     private val onCardClick: (FolderListItem.Card) -> Unit,
-    private val onCardLongClick: (FolderListItem.Card, View) -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var items: List<FolderListItem> = emptyList()
@@ -51,6 +50,39 @@ class FoldersAdapter(
     /** 按 key 找当前列表里的文件夹卡片（重试删除时取张数用） */
     fun findCard(key: String): FolderListItem.Card? =
         items.filterIsInstance<FolderListItem.Card>().firstOrNull { !it.allPhotos && it.key == key }
+
+    /**
+     * R2：position → 文件夹 key。卷标题、"全部照片"、越界一律返回 null，
+     * 触摸控制器据此判断这一格能不能长按 / 滑动选中。
+     */
+    fun keyAt(position: Int): String? {
+        val card = items.getOrNull(position) as? FolderListItem.Card ?: return null
+        return if (card.allPhotos) null else card.key
+    }
+
+    /**
+     * R2 滑动选择：把 anchor..position 之间的文件夹卡片整段加进选中，返回本次新增的 key。
+     * 卷标题与"全部照片"直接跳过；勾选样式走 [PAYLOAD_SELECTION] 局部刷新 ——
+     * 不能整表重绑，否则拖动时四宫格封面会闪。
+     */
+    fun selectRange(anchor: Int, position: Int): Set<String> {
+        if (items.isEmpty()) return emptySet()
+        val from = minOf(anchor, position).coerceIn(0, items.size - 1)
+        val to = maxOf(anchor, position).coerceIn(0, items.size - 1)
+        val added = LinkedHashSet<String>()
+        for (index in from..to) {
+            val key = keyAt(index) ?: continue
+            if (key !in selectedKeys) added.add(key)
+        }
+        if (added.isEmpty()) return emptySet()
+        // 本地先亮：不等下一帧 state 回灌，拖动时勾选跟手
+        selectedKeys = selectedKeys + added
+        selectionMode = true
+        for (index in from..to) {
+            if (keyAt(index) != null) notifyItemChanged(index, PAYLOAD_SELECTION)
+        }
+        return added
+    }
 
     fun submit(newItems: List<FolderListItem>) {
         val old = items
@@ -162,10 +194,6 @@ class FoldersAdapter(
             binding.cover.tag = item.key
             binding.cover.setImageDrawable(null)
             binding.root.setOnClickListener { onCardClick(item) }
-            binding.root.setOnLongClickListener {
-                onCardLongClick(item, binding.root)
-                true
-            }
             bindSelection(item)
 
             if (item.refs.isEmpty()) return

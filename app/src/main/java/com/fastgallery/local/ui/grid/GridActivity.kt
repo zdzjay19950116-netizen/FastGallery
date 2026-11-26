@@ -77,6 +77,9 @@ class GridActivity : AppCompatActivity() {
     private var totalVideoCount = 0
     private var idleJob: kotlinx.coroutines.Job? = null
 
+    /** R2：最近一次滚动的方向（1 往下 / -1 往上 / 0 不动），预取沿这个方向多取一屏 */
+    private var lastScrollDirection = 0
+
     /** P4：从查看器返回 / 重建后要恢复到的位置（-1 表示不需要恢复） */
     private var pendingScrollPosition = -1
     private var pendingScrollOffset = 0
@@ -153,6 +156,9 @@ class GridActivity : AppCompatActivity() {
         binding.recycler.layoutManager = layoutManager
         // 网格不需要 item 动画：滚动时任何动画都在抢帧
         binding.recycler.itemAnimator = null
+        // R2 实测：这里加 setHasFixedSize(true) 反而把"每 10 次滑动 2 个抖动帧"变成 10 个
+        // （0.33% → 1.65%，同一手势同一目录，p99 都在 30ms），按"用数据说话"撤掉，别再改回来。
+        // 依据见 docs/progress.md 的 R2 段。
 
         adapter = GridAdapter(
             loader = ServiceLocator.thumbnailLoader,
@@ -186,11 +192,13 @@ class GridActivity : AppCompatActivity() {
                     delay(IDLE_RELOAD_MS)
                     val range = visibleRange()
                     adapter.notifyRangeChanged(range.first, range.second)
-                    adapter.prefetchAround(range.first, range.second, spanCount)
+                    adapter.prefetchAround(range.first, range.second, spanCount, lastScrollDirection)
                 }
             }
 
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                // R2：记下滚动方向，停手后的预取沿这个方向多取一屏
+                if (dy != 0) lastScrollDirection = if (dy > 0) 1 else -1
                 if (dy <= 0) return
                 val last = layoutManager.findLastVisibleItemPosition()
                 if (last != RecyclerView.NO_POSITION && last >= adapter.itemCount - PAGE_TRIGGER) {
@@ -722,6 +730,20 @@ class GridActivity : AppCompatActivity() {
         val gap = dp(ITEM_GAP_DP).toFloat()
         adapter.cellPx = (width / spanCount - gap * 2).toInt().coerceAtLeast(24)
         Lg.i("P3Perf cellPx=${adapter.cellPx} span=$spanCount width=$width")
+        updateViewCache()
+    }
+
+    /**
+     * R2：视图缓存放大到「一屏的格子数」，回滑时少一次重绑。
+     * 上限 [MAX_CACHE_VIEWS] 个，避免把缩略图内存顶回去（P7 刚把 L1 收到 64MB）。
+     */
+    private fun updateViewCache() {
+        val height = binding.recycler.height
+        if (height <= 0 || adapter.cellPx <= 0) return
+        val rows = height / adapter.cellPx + 1
+        val size = (spanCount * rows).coerceIn(spanCount * 2, MAX_CACHE_VIEWS)
+        binding.recycler.setItemViewCacheSize(size)
+        Lg.i("R2Perf itemViewCache=$size span=$spanCount rows=$rows")
     }
 
     private fun visibleRange(): Pair<Int, Int> {
@@ -764,6 +786,9 @@ class GridActivity : AppCompatActivity() {
         private const val FADE_MS = 200L
         private const val MAX_FADE_VIEWS = 60
         private const val ITEM_GAP_DP = 1
+
+        /** R2：RecyclerView 视图缓存上限（= 一屏的格子数，约 6–8 行；再多就吃内存） */
+        private const val MAX_CACHE_VIEWS = 24
         private const val STATE_FIRST_POSITION = "state_first_position"
         private const val STATE_FIRST_OFFSET = "state_first_offset"
 

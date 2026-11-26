@@ -89,6 +89,9 @@ class FoldersViewModel(
 
     fun selectAll(selectable: Collection<String>) = repository.setSelected(selectable.toSet())
 
+    /** R2：滑动选择一次写回整段 key（拖选在 Adapter 里算好区间，这里只负责落状态） */
+    fun setSelectedKeys(keys: Set<String>) = repository.setSelected(keys)
+
     fun clearSelection() = repository.clearSelection()
 
     /**

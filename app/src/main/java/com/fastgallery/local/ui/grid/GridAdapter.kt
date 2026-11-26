@@ -45,6 +45,9 @@ class GridAdapter(
 
     fun itemOrNull(position: Int): MediaItem? = items.getOrNull(position)
 
+    /** R2：只读的「位置 → ref」，给触摸控制器判断这一格能不能选（越界返回 null） */
+    fun refAt(position: Int): String? = items.getOrNull(position)?.ref
+
     fun submit(page: List<MediaItem>, reset: Boolean) {
         if (reset) {
             items.clear()
@@ -169,14 +172,20 @@ class GridAdapter(
         notifyItemRangeChanged(from, to - from + 1)
     }
 
-    /** 前后各一屏的预取；滚得越快越依赖它，所以只排轻量请求，不解码缩略图以外的东西 */
-    fun prefetchAround(firstVisible: Int, lastVisible: Int, spanCount: Int) {
+    /**
+     * 前后各一屏的预取；滚得越快越依赖它，所以只排轻量请求，不解码缩略图以外的东西。
+     *
+     * R2：`direction` > 0 表示刚才是往下滚（往位置大的方向），沿这个方向多取一屏、背面维持一屏；
+     * 传 0（默认）时与 R1 完全相同。
+     */
+    fun prefetchAround(firstVisible: Int, lastVisible: Int, spanCount: Int, direction: Int = 0) {
         if (items.isEmpty() || cellPx <= 0) return
         val visibleCount = (lastVisible - firstVisible + 1).coerceAtLeast(1)
         val rows = (visibleCount + spanCount - 1) / spanCount
-        val distance = rows * spanCount
-        val from = (firstVisible - distance).coerceAtLeast(0)
-        val to = (lastVisible + distance).coerceAtMost(items.size - 1)
+        val backRows = if (direction < 0) rows * 2 else rows
+        val forwardRows = if (direction > 0) rows * 2 else rows
+        val from = (firstVisible - backRows * spanCount).coerceAtLeast(0)
+        val to = (lastVisible + forwardRows * spanCount).coerceAtMost(items.size - 1)
         if (to < from) return
         val requests = ArrayList<ThumbRequest>(to - from + 1)
         for (index in from..to) {
