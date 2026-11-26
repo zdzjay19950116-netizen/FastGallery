@@ -11,9 +11,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -35,6 +33,7 @@ import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.ViewerImageLoader
 import com.fastgallery.local.media.VideoLauncher
+import com.fastgallery.local.ui.common.tintDangerPositive
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -300,9 +299,7 @@ class ViewerActivity : AppCompatActivity() {
                 .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> performDelete(item, mode) }
                 .create()
             dialog.show()
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-                ContextCompat.getColor(this, R.color.delete_red),
-            )
+            dialog.tintDangerPositive(this)
         } else {
             performDelete(item, mode)
         }

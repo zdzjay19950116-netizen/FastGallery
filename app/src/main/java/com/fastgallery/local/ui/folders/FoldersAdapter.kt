@@ -213,6 +213,9 @@ class FoldersAdapter(
             binding.selectionCheck.setBackgroundResource(
                 if (selected) R.drawable.bg_check_selected else R.drawable.bg_check_ring,
             )
+            // A2：勾号只在选中时出现。R3 的 ic_check 是白色实心盘，未选中态会把空心圈整个盖成白块，
+            // 和 bg_check_ring 注释里的"半透明深底 + 白描边"对不上；现在勾号单独一层，橙色盘面只管底色。
+            binding.selectionCheck.setImageResource(if (selected) R.drawable.ic_check else 0)
         }
     }
 

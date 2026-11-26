@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  A2：只保留勾号本身，盘面交给使用方（网格 / 文件夹的选中态都是 bg_check_selected 的橙盘）。
+  R3 这里是"白色实心圆 + 勾"，#FFFFFF 写死在 fillColor 里，压在浅色照片上整块看不见；
+  现在颜色一律靠 android:tint="?attr/colorOnPrimary" 跟随主题（浅色深棕 / 深色近黑，两边都 ≥3:1）。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -6,5 +11,5 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM10,17l-5,-5 1.41,-1.41L10,14.17l7.59,-7.59L19,8l-9,9z" />
+        android:pathData="M10,17l-5,-5 1.41,-1.41L10,14.17l7.59,-7.59L19,8l-9,9z" />
 </vector>

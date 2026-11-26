@@ -10,6 +10,7 @@ import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.db.TrashMetaEntity
 import com.fastgallery.local.databinding.ActivityTrashBinding
+import com.fastgallery.local.ui.common.tintDangerPositive
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.launch
@@ -88,7 +89,7 @@ class TrashActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteForever(entity: TrashMetaEntity) {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.trash_delete_confirm, entity.displayName))
             .setNegativeButton(R.string.delete_cancel, null)
             .setPositiveButton(R.string.delete_confirm_ok) { _, _ ->
@@ -99,15 +100,18 @@ class TrashActivity : AppCompatActivity() {
                     reload()
                 }
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.tintDangerPositive(this)
     }
 
     private fun confirmClear() {
         if (items.isEmpty()) return
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.trash_clear_confirm, items.size))
             .setNegativeButton(R.string.delete_cancel, null)
-            .setPositiveButton(R.string.delete_confirm_ok) { _, _ ->
+            // A3：清空弹窗的按钮原来是复用的「删除」，正文写的是"清空回收站里 N 项"，文案对不上
+            .setPositiveButton(R.string.trash_clear_ok) { _, _ ->
                 lifecycleScope.launch {
                     val removed = ServiceLocator.deleteEngine.clearTrash()
                     Snackbar.make(binding.root, getString(R.string.trash_clear_done, removed), Snackbar.LENGTH_SHORT)
@@ -115,6 +119,8 @@ class TrashActivity : AppCompatActivity() {
                     reload()
                 }
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.tintDangerPositive(this)
     }
 }

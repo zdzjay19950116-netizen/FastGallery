@@ -11,9 +11,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,6 +34,7 @@ import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
 import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.ui.common.SwipeSelectController
+import com.fastgallery.local.ui.common.tintDangerPositive
 import com.fastgallery.local.ui.grid.GridActivity
 import com.fastgallery.local.ui.settings.SettingsActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -498,9 +497,7 @@ class FoldersActivity : AppCompatActivity() {
             .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> viewModel.deleteFolders(targets) }
             .create()
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-            ContextCompat.getColor(this, R.color.delete_red),
-        )
+        dialog.tintDangerPositive(this)
     }
 
     /** 没删掉的文件夹：提示原因并提供"重试"（只重试这些，不动别的） */

@@ -15,9 +15,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -37,6 +35,7 @@ import com.fastgallery.local.delete.DeleteItem
 import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.delete.DeleteOutcome
 import com.fastgallery.local.media.VideoLauncher
+import com.fastgallery.local.ui.common.tintDangerPositive
 import com.fastgallery.local.ui.trash.TrashActivity
 import com.fastgallery.local.ui.viewer.ViewerActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -494,9 +493,7 @@ class GridActivity : AppCompatActivity() {
             .setPositiveButton(R.string.delete_confirm_ok) { _, _ -> performDelete(items, mode) }
             .create()
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-            ContextCompat.getColor(this, R.color.delete_red),
-        )
+        dialog.tintDangerPositive(this)
     }
 
     private fun performDelete(items: List<DeleteItem>, mode: DeleteMode) {

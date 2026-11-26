@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">极速图库</string>
-    <string name="folders_title">极速图库</string>
+    <string name="app_name">狐图快看</string>
+    <string name="folders_title">狐图快看</string>
     <string name="all_photos">全部照片</string>
     <string name="folder_root">根目录</string>
     <string name="folder_count">%1$d 张</string>
@@ -28,7 +28,7 @@
     <string name="grid_back">返回</string>
     <string name="media_desc">缩略图</string>
     <string name="media_selected">已选中</string>
-    <string name="all_files_manual_hint">没找到设置入口，请到「系统设置 → 应用 → 极速图库 → 权限」里手动开启「所有文件访问」</string>
+    <string name="all_files_manual_hint">没找到设置入口，请到「系统设置 → 应用 → 狐图快看 → 权限」里手动开启「所有文件访问」</string>
 
     <!-- P4 查看器 -->
     <string name="viewer_back">返回</string>
@@ -85,6 +85,8 @@
     <string name="trash_clear_confirm">清空回收站里 %1$d 项？清空后无法恢复。</string>
     <string name="trash_delete_confirm">彻底删除「%1$s」？删除后无法恢复。</string>
     <string name="trash_clear_done">已彻底删除 %1$d 项</string>
+    <!-- A3：清空弹窗的正按钮原来是复用的「删除」，改成「清空」 -->
+    <string name="trash_clear_ok">清空</string>
     <string name="trash_item_info">%1$s · %2$s</string>
     <string name="trash_item_desc">回收站缩略图</string>
     <string name="trash_keep_hint">回收站保留 7 天，到期自动清理</string>

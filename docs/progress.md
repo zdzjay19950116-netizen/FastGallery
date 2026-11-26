@@ -780,3 +780,69 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - 手机设置已还原：字体 1.0、删除方式「删除前确认」、「显示隐藏的文件夹」开、已隐藏 0 个、网格 5 列、时间/降序、名称为降序。
 - 测试壳已按用户确认**全部清场**：`FG_R2_Big` / `FG_R2_Small` / `FG_R3_Formats` 连图带目录删除，另清掉本轮误存到 `/sdcard` 根目录的 18 张测试截图（`f1–f7 / g1–g3 / h1,h2 / p1 / s1–s4 / z1.png`）与两个录屏 `fgvid*.mp4`，随后 `content call --method scan_volume` 重扫。App 内「全部照片」从 4032 → **8 张**（WeiXin 1 / Screenshots 3 / QQ 3 / manuscript 1），真实相册一张未动。
 - `FG_R2_Big` 本轮为验回收站删了 3 张，恢复了 1 张、彻底删 1 张、清空 1 张，清场前为 3797 张。
+
+## R4 改名「狐图快看」+ 三处外观品质债（2026-11-27，tag `r4-polish`，版本 0.11.0-r4 / versionCode 13）
+
+本轮范围由用户当面拍板：**A + B + C 全做**，其中 B1（双指手势）明确跳过，且用户当场取消了三项重活 —— **真机全量回归、gfxinfo 对照、重建 4000 张压测目录**，所以这一轮只做"改完 + 抓够证据"，不做 R3 那种逐条验收。
+
+### 做了什么
+
+**C：应用名改「狐图快看」**（只改显示名，包名不动）
+
+- `strings.xml` 三处：`app_name`、`folders_title`（文件夹页标题）、`all_files_manual_hint`（设置路径里那句"系统设置 → 应用 → 极速图库 → 权限"）。
+- `AndroidManifest.xml` 的 `android:label` 引用 `@string/app_name`，不用改；`aapt2 dump badging` 复核 `application-label:'狐图快看'`。
+- **`applicationId` 仍是 `com.fastgallery.local`**：改包名等于换应用，原来的数据、回收站、签名覆盖升级全断，不属于"改名"范畴。
+
+**A1：删除类弹窗按钮统一红**
+
+- 根因不是"某处写错"，是 `ThemeOverlay.FastGallery.Dialog` 只有**一个** positive 位（浅底橙字 `fg_primary_text`），排序弹窗的「应用」和删除弹窗的「删除」共用它。
+- 新建 `ui/common/DangerDialog.kt` 的 `AlertDialog.tintDangerPositive(context)`，在 `show()` 之后把 positive 按钮染 `delete_red`；`MaterialAlertDialogBuilder` 的按钮 View 是 show 时才挂上来的，show 之前 `getButton()` 返回 null —— 这条写进了注释。
+- 6 个删除类弹窗全部改用它：`GridActivity.confirmDelete`、`FoldersActivity` 批量删文件夹、`ViewerActivity` 删除、`TrashActivity` 彻底删除 + 清空。排序弹窗（`GridActivity` / `SettingsActivity` / `FoldersActivity`）保持橙，不动。
+- 顺手把 4 处原来手抄的 `getButton(...).setTextColor(...)` 收进这个方法，`AlertDialog` / `ContextCompat` 两个 import 一起删掉。
+
+**A2：多选勾选盘改成"橙盘 + 深色勾"**
+
+- `ic_check.xml` 原来是"白色实心圆 + 勾"，`fillColor="#FFFFFF"` 写死在 vector 里，压在浅色照片上整块看不见。
+- 改成**只画勾号**，盘面交给使用方：网格 `item_media.xml` 的 `selectionCheck` 加 `background=@drawable/bg_check_selected`（`?attr/colorPrimary` 的橙盘）+ `padding 4dp`，颜色靠 `android:tint="?attr/colorOnPrimary"` 跟随主题（浅色 `#3D322A` on `#E58A4B` = 4.75:1，深色 `#1C1815` on `#F0A06A` = 8.5:1，两边都过非文本 3:1）。尺寸 22dp / 24dp 一个没动。
+- 文件夹页 `FoldersAdapter.bindSelection` 同步：选中才 `setImageResource(ic_check)`，未选中 `0`。原来未选中态会被那张白色实心盘把空心圈整个盖成白块，跟 `bg_check_ring` 注释写的"半透明深底 + 白描边"对不上 —— 现在未选中是干净的空心圈。两页终于一套。
+
+**A3：清空回收站的按钮文案**
+
+- 新增 `trash_clear_ok`＝「清空」，`TrashActivity.confirmClear` 从复用的 `delete_confirm_ok`（「删除」）换过去；正文是"清空回收站里 N 项？"，按钮终于是「清空」。
+
+**版本**：`versionCode 12 → 13`，`versionName 0.10.0-r3 → 0.11.0-r4`。
+
+### 验证（用户取消了全量回归，这里只留实际做过的）
+
+| 项 | 结果 |
+|---|---|
+| 单测 | ✅ `--offline test`：**8 suite / 53 例全绿**（本轮无新增用例） |
+| 构建 | ✅ arm64 与 universal 两包 `assembleRelease` 成功，R8 / lintVital 均通过 |
+| 应用名 | ✅ `aapt2 dump badging`：`application-label:'狐图快看'`；文件夹页标题实测「狐图快看」 |
+| A1 浅色 | ✅ 删除确认「取消橙 / 删除红」、排序「取消橙 / 应用橙」互不串色 |
+| A1 深色 | ✅ 删除确认「取消橙 / 删除红」；排序弹窗仍是双橙 |
+| A2 浅/深 | ✅ 浅色：橙盘 + 深棕勾压在白底示意图上也清楚；深色：橙盘 + 近黑勾同样可辨 |
+| A3 | ✅ 回收站有 3 项时点溢出菜单「清空回收站」→ 弹窗「清空回收站里 3 项？」按钮是**红色的「清空」** |
+| 回收站链路（顺带） | ✅ 移入 3 张测试图 → 彻底删除 1 项（「删除」红）→ 清空剩 2 项 → 空态「回收站是空的」 |
+| 字体 1.3 | ✅ 文件夹页、网格页未裁字（设置 / 查看器两页这轮没补） |
+| crash | ✅ `dumpsys activity exitinfo` 查不到 `com.fastgallery.local` |
+| 冷启动 | ⚠️ 只在装机后量大一次 `am start -W`：**190ms**（COLD），没做 ×3 |
+| gfxinfo | ⛔ 本轮未测（用户指定不做），**R4 没有可比的帧率数字**，0.00% 基线沿用 R3 |
+| 双指手势 / 图标遮罩 / 回弹定性 | ⛔ 未做（B1 用户跳过；B2 需在启动器里手切遮罩；B3 依赖 gfx） |
+
+证据目录：`F:\AndroidDev\logs\r4\`（`r4-folders-light/dark`、`r4-grid-light/dark`、`r4-grid-select-light/dark`、`r4-dialog-delete-light/dark`、`r4-dialog-sort-light/dark`、`r4-settings-light/dark`、`r4-trash-empty-light/dark`、`r4-viewer-dark`、`r4-dialog-trashclear-light`、`r4-dialog-trashpurge-light`、`r4-font13-folders/grid`、`r4-settings-restored`）。
+
+### 出包
+
+| 包 | 体积 | SHA-256 |
+|---|---|---|
+| `FastGallery-0.11.0-r4-arm64.apk` | 16,143,813 B | `2E061A217F1194C5ED74302364E1B04433985A7EC98A966213AF5E75A09C1A73` |
+| `FastGallery-0.11.0-r4-universal.apk` | 28,512,464 B | `759C99D7160E7123A6E357F0321C501343457D5D40D6FD366D50D2F6CC51674A` |
+
+`aapt2` 复核：两包 `versionCode=13` / `versionName=0.11.0-r4`，ABI 分别 `arm64-v8a` 与 `arm64-v8a,armeabi-v7a`。universal 包已在真机 `install -r` 成功（12→13 覆盖升级）。
+
+### 收尾状态
+
+- 手机装着 `0.11.0-r4`（universal，`versionCode 13`）。
+- 设置已还原：字体 1.0、浅色、删除方式「删除前确认」、「显示视频」开、「显示只有视频的文件夹」开、「显示隐藏的文件夹」开、已隐藏 0 个、网格 5 列 / 时间降序。
+- 回收站空；测试图 `Pictures/FG_R4_Trash`（3 张 base.jpg）连目录已删，`scan_volume` 重扫后「全部照片」回到 6 张（WeiXin 1 / Screenshots 1 / QQ 3 / manuscript 1）—— 与 R3 交接单写的 8 张差 2 张，本轮开工时就只有 6 张（Screenshots 3→1 的差异不是本轮造成的，真实相册一张没动）。

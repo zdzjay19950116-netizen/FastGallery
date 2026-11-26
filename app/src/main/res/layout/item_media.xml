@@ -30,14 +30,19 @@
         android:src="@drawable/ic_play"
         android:visibility="gone" />
 
+    <!-- A2：选中态改成橙盘 + 深色勾（盘面 bg_check_selected 跟 ?attr/colorPrimary 走），
+         与文件夹页同一套；padding 让勾号缩在盘里，尺寸仍是 22dp 不动 -->
     <ImageView
         android:id="@+id/selectionCheck"
         android:layout_width="22dp"
         android:layout_height="22dp"
         android:layout_gravity="top|end"
         android:layout_margin="6dp"
+        android:background="@drawable/bg_check_selected"
         android:contentDescription="@string/media_selected"
+        android:padding="4dp"
         android:src="@drawable/ic_check"
+        android:tint="?attr/colorOnPrimary"
         android:visibility="gone" />
 
     <TextView

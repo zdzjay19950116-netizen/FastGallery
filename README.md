@@ -1,8 +1,8 @@
-# 极速图库 FastGallery
+# 狐图快看 FastGallery（原「极速图库」）
 
 纯本地、零联网、零广告的安卓图库，以快图浏览（QuickPic）为行为参照。打开就是"有图的文件夹"，点进去是缩略图墙，滑动跟手，长按多选，删图不转圈，AVIF / 动图 WebP / APNG 直接能看，视频点一下交给系统播放器。
 
-- 版本：`0.10.0-r3`（versionCode 12）—— 亚麻色圆滑 UI + 小狐狸自适应图标
+- 版本：`0.11.0-r4`（versionCode 13）—— 应用名改「狐图快看」+ R3 三处外观品质债收口（删除弹窗按钮统一红、多选勾选盘改橙盘、清空回收站按钮改「清空」）
 - 包名：`com.fastgallery.local`
 - 系统：Android 11–16（`minSdk 30` / `targetSdk 36` / `compileSdk 36`）
 - 用途：只自用、侧载安装，不上架
@@ -56,11 +56,14 @@ release 已开 `isMinifyEnabled + isShrinkResources`（R8），JNI 相关 keep �
 
 | 版本 | 包 | 体积 | SHA-256 |
 |---|---|---|---|
+| `0.11.0-r4`（vc13） | `deliverables\0.11.0-r4\FastGallery-0.11.0-r4-arm64.apk` | 16,143,813 B | `2E061A217F1194C5ED74302364E1B04433985A7EC98A966213AF5E75A09C1A73` |
+| `0.11.0-r4`（vc13） | `deliverables\0.11.0-r4\FastGallery-0.11.0-r4-universal.apk` | 28,512,464 B | `759C99D7160E7123A6E357F0321C501343457D5D40D6FD366D50D2F6CC51674A` |
 | `0.10.0-r3`（vc12） | `deliverables\0.10.0-r3\FastGallery-0.10.0-r3-arm64.apk` | 16,143,393 B | `499D76C6A68396C10492645DCBE31C640DDC0A4FC8D1FDBFF229595D8CE70E66` |
 | `0.10.0-r3`（vc12） | `deliverables\0.10.0-r3\FastGallery-0.10.0-r3-universal.apk` | 28,512,044 B | `BB73038E148A898E37DD1397F6B9C8B32353C2C25AE8705EE2B231DD64BCC308` |
 | `0.9.2-r2`（vc11） | `deliverables\0.9.2-r2\FastGallery-0.9.2-r2-arm64.apk` | 16,128,020 B | `96A8976B989E92E9E72388580125219205928B750642FD9FB41DDBD29F997DA0` |
 
 R3 只换外观（`.kt` 一行未改），细节见 `docs/R3-UI交付报告.md`。
+R4 改名为「狐图快看」+ 收掉 R3 三处外观债，细节见 `docs/R4交付报告.md`。
 
 ## 4. 签名（这一步别马虎）
 
@@ -177,5 +180,7 @@ docs/                     行为规格表、架构说明、测试报告、各阶
 | `docs/P8-交付报告.md` | 打包改动、体积构成、SHA-256、验收对照 |
 | `docs/P9-签名交付报告.md` | 正式 keystore、证书指纹、三个签名包的体积与 SHA-256、升级注意 |
 | `docs/R3-UI交付报告.md` | R3 的图标规格、色板、主题组件、13 个布局改动、实测对照、两包 SHA-256、已知遗留 |
+| `docs/R4交付报告.md` | R4 的改名落点、三处外观债的做法与验证、两包 SHA-256、这轮没验的项 |
+| `docs/R4交接.md` / `docs/R5交接.md` | 每轮开工/收尾的现状交接 |
 | `docs/P1`–`P7-*.md` | 各阶段实施与实测报告 |
 | `docs/progress.md` | 逐阶段流水账（做了什么/没做什么/下一步） |
