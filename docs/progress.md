@@ -239,7 +239,7 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 ### 没做什么 / 遗留
 
 - **同秒撞页**：图片与视频落在同一秒且跨集合时 `_ID` 不可比，极端情况可能漏边界一条（重复已按 ref 去重挡住），彻底修要等 P6 做删除时的二次排序
-- **真机 / SD 卡整体流程未验**：模拟器没有可移动卷，只用 `VideoLauncherTest` 兜住"路径 → content:// → 可读"这条链
+- **真机未验**；SD 卡分支已在 API 36 用 `mksdcard` 虚拟卷补验通过（见下一节），实体卡插拔/换卡时序留 P7
 - 视频封面清晰度受系统缩略图限制（约 540×304），大屏放大偏糊，不做自解码抽帧
 - `VideoLauncherTest` 里"授权给第三方播放器"只验到 URI 与可读，跨进程 grant 的兼容性留 P7
 
@@ -252,6 +252,19 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 - logcat 无 FATAL / OOM / ANR
 
 明细见 `docs/P5-视频报告.md`，截图 `docs/screen/p5-*.png|jpg`。
+
+### SD 卡（可移动卷）补验（2026-11-26）
+
+做法：`mksdcard -l FGTEST 512M` 造镜像，`emulator -avd fg36 -sdcard …` 重启，`sm list-volumes all` 得到 `public:253,80 mounted 0000-0000`；卡上造 `DCIM/Camera`（120 jpg + 4s mp4）、`Pictures/SDAlbum`（60 jpg）、`Movies/OnlyVideo`（7s mp4），`scan_volume --arg 0000-0000` 后入索引。
+
+- 文件夹页出现 `SD 卡 · 0000-0000 · 180 张 · 1 视频`，内部 `Camera 120 张 · 1 视频`、`SDAlbum 60 张`，卡上 4 图拼贴封面正常
+- 卡上网格：`120 张 · 1 视频`，首格视频带播放图标 + "视频"角标，`P3Perf gridFirstPage ms=159 items=121`
+- 点卡上视频 → logcat `START … dat=content://com.fastgallery.local.video/... typ=video/mp4 … photos/.pager.HostPhotoPagerActivity`，Photos 内 `c2.goldfish.h264.decoder` 持续出帧 → 跨进程经 FileProvider 真读到了卡上字节
+- 返回 `P3Perf gridFirstPage ms=2`，位置保持
+- 开"显示只有视频的文件夹" → SD 分组头变 `180 张 · 2 视频`，出现 `OnlyVideo 0 张 · 1 视频`，其封面是卡上文件抽帧
+- 截图：`p5-sd-bottom.jpg`、`p5-sd-scroll.jpg`、`p5-sd-grid.jpg`、`p5-sd-videofolder.jpg`
+
+遗留：卡上视频仍不显示时长（角标"视频"）；实体卡热插拔、拔卡后目录刷新留 P7。
 
 ### 下一步
 
