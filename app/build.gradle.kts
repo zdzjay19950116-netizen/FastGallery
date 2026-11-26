@@ -27,8 +27,8 @@ android {
         applicationId = "com.fastgallery.local"
         minSdk = 30
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.9.2-r2"
+        versionCode = 12
+        versionName = "0.10.0-r3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

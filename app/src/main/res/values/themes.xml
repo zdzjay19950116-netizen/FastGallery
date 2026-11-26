@@ -2,11 +2,125 @@
 <resources>
     <!-- P7：状态栏图标明暗不再写死在主题里，统一由 core/ui/SystemBars.kt 按当前模式设置，
          否则深色模式会沿用"浅色状态栏"的深色图标，直接看不见 -->
-    <style name="Theme.FastGallery" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <!--
+      R3：M3 颜色属性全部挂到亚麻调色板上，深色模式靠 values-night/colors.xml 同名覆盖自动跟随，
+      布局里不再写死色值。shapeAppearance 负责 Snackbar / 弹窗 / 按钮的圆角基调。
+    -->
+    <style name="Theme.FastGallery" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- 颜色 -->
+        <item name="colorPrimary">@color/fg_primary</item>
+        <item name="colorOnPrimary">@color/fg_on_primary</item>
+        <item name="colorPrimaryContainer">@color/fg_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/fg_on_primary_container</item>
+        <item name="colorSecondary">@color/fg_accent</item>
+        <item name="colorOnSecondary">@color/fg_on_accent</item>
+        <item name="colorSurface">@color/fg_card</item>
+        <item name="colorOnSurface">@color/fg_text</item>
+        <item name="colorSurfaceContainer">@color/fg_surface_container</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorError">@color/delete_red</item>
+        <item name="colorOnError">@color/fg_on_error</item>
+        <item name="android:colorBackground">@color/fg_page</item>
+        <item name="android:windowBackground">@color/fg_page</item>
+        <!-- 我们自己接管明暗，禁止 OEM 的强制深色再去反一次色 -->
+        <item name="android:forceDarkAllowed">false</item>
+
+        <!-- 形状：卡片 20dp / 弹窗 24dp / 按钮与胶囊全圆角 -->
+        <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.FastGallery.Small</item>
+        <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.FastGallery.Medium</item>
+        <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.FastGallery.Large</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/ShapeAppearance.FastGallery.ExtraLarge</item>
+
+        <!-- 弹窗统一 24dp，不逐个 layout 去改 -->
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.FastGallery.Dialog</item>
+        <item name="snackbarStyle">@style/Widget.FastGallery.Snackbar</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Small" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">12dp</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Medium" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">16dp</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Large" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.ExtraLarge" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">24dp</item>
+    </style>
+
+    <!--
+      弹窗：24dp 圆角 + 卡片色底 + 深一档的橙字。
+      M3 弹窗底色走 colorSurfaceContainerHigh，光改 colorSurface 还是会被叠成灰紫，
+      所以 backgroundTint / colorSurfaceContainerHigh 一起钉到 fg_card。
+      按钮文字用 colorPrimary，浅底上 #E58A4B 只有 2.2:1，这里换成 fg_primary_text（4.57:1）。
+    -->
+    <style name="ThemeOverlay.FastGallery.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="backgroundTint">@color/fg_card</item>
+        <item name="colorSurface">@color/fg_card</item>
+        <item name="colorSurfaceContainerHigh">@color/fg_card</item>
+        <item name="colorPrimary">@color/fg_primary_text</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.FastGallery.Dialog</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">24dp</item>
+    </style>
+
+    <!-- 应用栏：与页面同底色，靠留白而不是阴影分层 -->
+    <style name="Widget.FastGallery.Toolbar" parent="Widget.Material3.Toolbar">
+        <item name="android:background">@color/fg_page</item>
+        <item name="titleTextColor">@color/fg_text</item>
+        <item name="subtitleTextColor">@color/text_secondary</item>
+        <item name="navigationIconTint">@color/fg_text</item>
+        <item name="android:elevation">0dp</item>
+    </style>
+
+    <!-- 胶囊按钮：全圆角 + 收紧左右内边距（MaterialButton 默认左右各 24dp，会把 5 个按钮撑爆） -->
+    <style name="Widget.FastGallery.Button.Chip" parent="Widget.Material3.Button.TextButton">
+        <item name="android:minWidth">0dp</item>
+        <item name="android:insetLeft">0dp</item>
+        <item name="android:insetRight">0dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.FastGallery.Pill</item>
+        <item name="android:textColor">@color/fg_text</item>
+    </style>
+
+    <style name="Widget.FastGallery.Button.Chip.Danger" parent="Widget.FastGallery.Button.Chip">
+        <item name="android:textColor">@color/delete_red</item>
+        <item name="iconTint">@color/delete_red</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Pill" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
+    <!-- Snackbar：底部提示条也做圆角（计划书要求"按钮 / 筛选条 / Snackbar 全圆角"） -->
+    <style name="Widget.FastGallery.Snackbar" parent="Widget.Material3.Snackbar">
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.FastGallery.Snackbar</item>
+    </style>
+
+    <style name="ShapeAppearance.FastGallery.Snackbar" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
 
     <!--
       P4 查看器：半透明窗口 + 全屏，才能做到"下拉退出时看到下面的网格页"（§11.4 背景透明度渐变）。
       windowIsFloating 必须显式 false，否则会变成对话框样式。
+      R3 只换按钮与勾选配色，黑底一律不动。
     -->
     <style name="Theme.FastGallery.Viewer" parent="Theme.FastGallery">
         <item name="android:windowIsTranslucent">true</item>

@@ -1,12 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 深色模式（R3）：同名覆盖，主题属性自动跟随，布局不需要两套 -->
 <resources>
-    <!-- 深色模式（P7）：原来这几个色是浅色专供的，夜间会变成刺眼的浅橙条 / 死灰，
-         这里只覆盖需要区分明暗的几项，其余沿用 values/colors.xml -->
-    <color name="cover_placeholder">#26FFFFFF</color>
-    <color name="media_placeholder">#26FFFFFF</color>
-    <color name="banner_background">#3A2A0F</color>
-    <color name="banner_text">#FFD79A</color>
-    <color name="text_secondary">#A6A6A6</color>
+    <color name="fg_page">#1C1815</color>
+    <color name="fg_card">#27211C</color>
+    <color name="fg_surface_container">#2E2620</color>
+    <color name="fg_divider">#352D27</color>
+
+    <color name="fg_primary">#F0A06A</color>
+    <color name="fg_on_primary">#1C1815</color>
+    <color name="fg_primary_text">#F0A06A</color>
+    <color name="fg_primary_container">#4A3A2C</color>
+    <color name="fg_on_primary_container">#F6DCC4</color>
+    <color name="fg_accent">#D9B98F</color>
+    <color name="fg_on_accent">#1C1815</color>
+
+    <color name="fg_text">#EFE6DA</color>
+    <color name="text_secondary">#B3A597</color>
+
+    <color name="delete_red">#E57368</color>
+    <color name="fg_on_error">#1C1815</color>
+
+    <color name="cover_placeholder">#26D9B98F</color>
+    <color name="media_placeholder">#26D9B98F</color>
     <color name="selection_scrim">#88000000</color>
-    <color name="delete_red">#FF6B6B</color>
+
+    <color name="banner_background">#3A2A1A</color>
+    <color name="banner_text">#F0C48E</color>
 </resources>

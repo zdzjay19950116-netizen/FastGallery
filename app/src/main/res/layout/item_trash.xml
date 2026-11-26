@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingTop="6dp"
-    android:paddingEnd="8dp"
-    android:paddingBottom="6dp">
+    android:paddingStart="14dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="8dp">
 
     <ImageView
         android:id="@+id/thumb"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
+        android:layout_width="58dp"
+        android:layout_height="58dp"
         android:background="@color/media_placeholder"
         android:contentDescription="@string/trash_item_desc"
         android:scaleType="centerCrop" />
@@ -20,7 +21,7 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
+        android:layout_marginStart="14dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -30,13 +31,14 @@
             android:layout_height="wrap_content"
             android:ellipsize="middle"
             android:maxLines="1"
+            android:textColor="@color/fg_text"
             android:textSize="15sp" />
 
         <TextView
             android:id="@+id/info"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="middle"
             android:maxLines="2"
             android:textColor="@color/text_secondary"
@@ -45,7 +47,7 @@
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/restoreButton"
-        style="@style/Widget.Material3.Button.TextButton"
+        style="@style/Widget.FastGallery.Button.Chip"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="@string/trash_restore" />

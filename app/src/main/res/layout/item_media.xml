@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- R3：网格格子只换遮罩与角标配色，保持直角、不动层级（圆角裁剪会吃掉 R2 的流畅度） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -44,12 +45,12 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
-        android:background="#99000000"
-        android:paddingStart="4dp"
+        android:background="@drawable/bg_media_badge"
+        android:paddingStart="5dp"
         android:paddingTop="1dp"
-        android:paddingEnd="4dp"
+        android:paddingEnd="5dp"
         android:paddingBottom="1dp"
-        android:textColor="#FFFFFF"
+        android:textColor="#FFF3E8"
         android:textSize="10sp"
         android:visibility="gone" />
 

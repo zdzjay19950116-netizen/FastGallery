@@ -2,16 +2,21 @@
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/fg_page">
 
+    <!-- R3：工具栏用页面同色，靠留白分层；左侧挂小狐狸标识 -->
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
+        style="@style/Widget.FastGallery.Toolbar"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:minHeight="?attr/actionBarSize"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
+        app:logo="@drawable/ic_fox"
+        app:logoDescription="@string/app_name"
         app:title="@string/folders_title" />
 
     <!-- R1：多选态的操作栏，只在长按进入多选后出现 -->
@@ -40,9 +45,9 @@
             android:id="@+id/deleteProgressText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingStart="12dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="12dp"
+            android:paddingStart="16dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="16dp"
             android:paddingBottom="2dp"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
@@ -51,18 +56,22 @@
             android:id="@+id/deleteProgress"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="2dp"
+            android:layout_height="3dp"
             android:importantForAccessibility="no" />
     </LinearLayout>
 
+    <!-- 权限提示条：做成一条圆角胶囊，不再是一块生硬的浅色横条 -->
     <TextView
         android:id="@+id/permissionBanner"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="@color/banner_background"
-        android:paddingStart="12dp"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="12dp"
+        android:background="@drawable/bg_chip"
+        android:paddingStart="14dp"
         android:paddingTop="10dp"
-        android:paddingEnd="12dp"
+        android:paddingEnd="14dp"
         android:paddingBottom="10dp"
         android:text="@string/banner_all_files"
         android:textColor="@color/banner_text"
@@ -77,7 +86,10 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:clipToPadding="false"
-        android:padding="8dp"
+        android:paddingStart="6dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="12dp"
         android:scrollbars="vertical"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
@@ -112,6 +124,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/empty_title"
+            android:textColor="@color/fg_text"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -127,9 +140,10 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/emptyAction"
+            style="@style/Widget.Material3.Button"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="20dp"
             android:text="@string/action_rescan" />
     </LinearLayout>
 

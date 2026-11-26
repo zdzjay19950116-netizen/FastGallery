@@ -729,3 +729,54 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - 上一轮的 12500 条回收站仍是老样子，没动
 
 ---
+
+## R3 亚麻色圆滑 UI + 小狐狸图标（2026-11-26）
+
+### 做了什么
+
+- **图标**：用户从三版抽象稿里选了「B 负形徽章」（橙圆角方 + 米白耳/尾缺口）。落地为自适应图标：`ic_launcher_foreground.webp`（216px 徽章贴 432×432 透明画布，实测最大半径 **129.5px ≤ 132px** 的 66/108 安全区，WEBP q90、9078 字节），`values/ic_launcher_background.xml` = `#F3EBDF`，Manifest 的 `icon`/`roundIcon` 一起改指 `@mipmap/ic_launcher`。标题栏徽标 `drawable/ic_fox.xml` 用 evenOdd 挖空生成（外轮廓 + 两耳 + 尾部按 sin 幂函数收细的扇环），三轮调参后成型。
+- **配色**：`values/colors.xml` 新建 21 个语义色（页面底/卡片/次级容器/分隔线/主色/文字/危险/查看器/占位/遮罩/横幅），`values-night/colors.xml` 同名深色覆盖。**两处按计划书 §5.3「不够就加深」处理**：`delete_red` 由 `#C9503F` 加深到 `#B4402F`（4.08 → 4.66:1）；新增 `fg_primary_text=#A85E24`（4.57:1）专供浅底橙字。
+- **主题**：`Theme.FastGallery` 补齐 M3 颜色属性、`colorBackground`/`windowBackground`、`forceDarkAllowed=false`、四档 `shapeAppearanceCorner*`（12/16/20/24dp）、`materialAlertDialogTheme`、`snackbarStyle`；新增 `Widget.FastGallery.Toolbar`、`Widget.FastGallery.Button.Chip`（+`.Danger`）、`ShapeAppearance.FastGallery.*`、`ThemeOverlay.FastGallery.Dialog`。弹窗第一版被 M3 叠成灰紫（按钮对比度 2.2:1），改成同时钉 `backgroundTint`/`colorSurface`/`colorSurfaceContainerHigh` 到 `fg_card`、overlay 的 `colorPrimary` 换 `fg_primary_text` 后正常。
+- **13 个布局重写**：文件夹页（亚麻底 + 狐狸 logo + 胶囊权限条）、网格页（次级容器操作栏 + Chip.Danger 删除钮）、设置页（分组标题 12sp/字距 0.08、行高 52dp、按钮换 Chip）、回收站、查看器（黑底不动，删除钮 `viewer_danger`、底部条换全圆角 pill）、排序弹窗、`item_all_photos`/`item_folder`（卡片圆角 10→20dp、描边换 `fg_divider`）、`item_media`（保持直角，角标换深棕胶囊）、`item_trash`、`item_viewer_page`、`item_volume_header`、`view_selection_bar`。
+- **红线**：除 `core/ui/SystemBars.kt` 的图标明暗外，**一行 `.kt` 未改** —— `git diff --stat -- "*.kt"` 为空。
+- **有意的偏差**：没有新建 `values-night/themes.xml`（夜间颜色与 shape 全由 `colors-night` + 主题属性覆盖，空壳文件没必要），与原批准清单的出入在交付说明里点明。
+
+### 实测数据（真机 iQOO Z10 Turbo Pro / Android 16 / 1260×2800）
+
+- 冷启动 `am start -W` ×3：**193 / 189 / 184 ms**（R2 基线 166 / 171 / 178，慢 6–11ms，远小于 +150ms 门槛）。
+- gfxinfo（250ms 快滑 ×10，同一手势）：**全部照片 4034 张 0.00% / 0.00% / 0.00%，p50 6ms、p99 10ms**（R2 基线 0.32 / 0.32 / 0.16、p99≈30ms）→ 不但没退，还更好；`FG_R2_Big` 3799 张 0.00% ×3、p99 12ms。
+- `FG_R2_Small` 200 张：手势撞到列表底部回弹时 3.37–4.09%（p99 29ms，与基线 p99≈30ms 持平）。诊断：先滑到底再 reset，往回滑 5 次（全程不碰边缘）→ **0.00%、p99 11ms**。结论：抖动来自边缘回弹动画，不是换皮引入；**R2 包无法降级安装（`INSTALL_FAILED_VERSION_DOWNGRADE`，11 < 12）**，所以没做严格 A/B，用同手势 + 诊断实验作证。
+- 浅色逐页：文件夹 / 网格 / 多选态 / 删除确认 / 排序弹窗 / 设置 / 回收站空态 / 查看器；深色逐页：文件夹 / 网格多选 / 设置 / 排序弹窗 / 回收站空态 / 查看器 —— 无白块、无看不清的字。
+- 系统字体 **1.3 倍**下文件夹、网格、设置、查看器四页均未裁字未崩，测完还原 1.0。
+- 9 类格式（JPG/PNG/静态 WebP/动图 WebP/GIF/APNG/静态 AVIF/动图 AVIF/HEIC）全部通过；四种动图在查看器连拍两帧比对（3.39–4.24% 像素变化）证明在播。
+
+### §6 功能回归（R3 包上重跑）
+
+| 项 | 结果 |
+|---|---|
+| 网格多选 → 删除（回收站模式） | ✅ 3799→3796，Snackbar「已移入回收站3项」+ 撤销 |
+| 回收站 恢复 / 彻底删除 / 清空 | ✅ 恢复 1 项、彻底删除 1 项、清空后空态「回收站是空的」 |
+| 文件夹 置顶 / 取消置顶 | ✅ 卡片带「· 已置顶」并排到首位，菜单同步变「取消置顶」 |
+| 文件夹 隐藏 / 取消隐藏 | ✅ 隐藏后从常规列表消失，打开「显示隐藏的文件夹」后在**列表末尾**以「· 已置顶 · 已隐藏」出现，可长按取消 |
+| 删除前确认 | ✅ 弹窗「删除 1 项？/删除后无法恢复」，取消=橙、删除=红 |
+| 查看器 双击缩放 | ✅ 图片由留黑边变为满屏 |
+| 查看器 翻页 | ✅ 1/3796 → 2/3796 |
+| 查看器 下拉退出 | ✅ 回到网格，位置不变 |
+| 视频 封面 / 时长 / 外部播放 / 返回 | ✅ 封面 + 00:13 角标；点击出「用其他应用打开」→ 进系统播放器播放；返回后目录、计数、角标均正常 |
+| crash | ✅ 无退出记录（`dumpsys activity exitinfo` 查不到 com.fastgallery.local；本机 logcat 被 ROM 屏蔽） |
+| 捏合变列 / 双指缩放 | ⚠️ 未在真机复测：无 root，`sendevent` 造不出双指，代码原样未改 |
+
+### 出包
+
+| 包 | 体积 | SHA-256 |
+|---|---|---|
+| `FastGallery-0.10.0-r3-arm64.apk` | 16,143,393 B | `499D76C6A68396C10492645DCBE31C640DDC0A4FC8D1FDBFF229595D8CE70E66` |
+| `FastGallery-0.10.0-r3-universal.apk` | 28,512,044 B | `BB73038E148A898E37DD1397F6B9C8B32353C2C25AE8705EE2B231DD64BCC308` |
+
+两包 `versionCode=12` / `versionName=0.10.0-r3`，`aapt2` 确认 ABI 分别为 `arm64-v8a` 与 `arm64-v8a,armeabi-v7a`。universal 包已在真机 `install -r` 成功并冷启动 187ms，证明交付物可用。
+
+### 收尾状态
+
+- 手机设置已还原：字体 1.0、删除方式「删除前确认」、「显示隐藏的文件夹」开、已隐藏 0 个、网格 5 列、时间/降序、名称为降序。
+- 测试壳 `FG_R2_Big`（3797 张）、`FG_R2_Small`（200 张）、`FG_R3_Formats`（9 张 + 1 视频）仍在机上，按交接单要求**等用户点头再清**。
+- `FG_R2_Big` 本轮为验回收站删了 3 张，恢复了 1 张、彻底删 1 张、清空 1 张 → 现 3797 张（净 −3，因为 3 张里有 1 张恢复）。

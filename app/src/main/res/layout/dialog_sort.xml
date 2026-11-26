@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- P0 补救 R-04：网格页与文件夹页共用的排序对话框（文件夹页会把第三个选项改成"张数"） -->
+<!-- P0 补救 R-04：网格页与文件夹页共用的排序对话框（文件夹页会把第三个选项改成"张数"）
+     R3：24dp 圆角由主题的 materialAlertDialogTheme 给，这里只调行高与文字色 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingStart="24dp"
-    android:paddingTop="8dp"
-    android:paddingEnd="24dp">
+    android:paddingStart="20dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="4dp">
 
     <RadioGroup
         android:id="@+id/sortGroup"
@@ -17,26 +19,30 @@
         <RadioButton
             android:id="@+id/radioTime"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="52dp"
             android:checked="true"
-            android:text="@string/sort_time" />
+            android:text="@string/sort_time"
+            android:textColor="@color/fg_text" />
 
         <RadioButton
             android:id="@+id/radioName"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:text="@string/sort_name" />
+            android:layout_height="52dp"
+            android:text="@string/sort_name"
+            android:textColor="@color/fg_text" />
 
         <RadioButton
             android:id="@+id/radioSize"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:text="@string/sort_size" />
+            android:layout_height="52dp"
+            android:text="@string/sort_size"
+            android:textColor="@color/fg_text" />
     </RadioGroup>
 
     <com.google.android.material.materialswitch.MaterialSwitch
         android:id="@+id/sortAsc"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:text="@string/sort_asc" />
+        android:layout_height="52dp"
+        android:text="@string/sort_asc"
+        android:textColor="@color/fg_text" />
 </LinearLayout>

@@ -2,7 +2,7 @@
 
 纯本地、零联网、零广告的安卓图库，以快图浏览（QuickPic）为行为参照。打开就是"有图的文件夹"，点进去是缩略图墙，滑动跟手，长按多选，删图不转圈，AVIF / 动图 WebP / APNG 直接能看，视频点一下交给系统播放器。
 
-- 版本：`0.8.0-p8`（versionCode 8）
+- 版本：`0.10.0-r3`（versionCode 12）—— 亚麻色圆滑 UI + 小狐狸自适应图标
 - 包名：`com.fastgallery.local`
 - 系统：Android 11–16（`minSdk 30` / `targetSdk 36` / `compileSdk 36`）
 - 用途：只自用、侧载安装，不上架
@@ -51,6 +51,16 @@ $env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"
 产物在 `app\build\outputs\apk\release\`：没配签名时是 `app-release-unsigned.apk`，配好签名后是 `app-release.apk`。
 
 release 已开 `isMinifyEnabled + isShrinkResources`（R8），JNI 相关 keep 规则在 `app\proguard-rules.pro`，**改解码库必须重读这份规则**。
+
+### 已交付的包（指纹）
+
+| 版本 | 包 | 体积 | SHA-256 |
+|---|---|---|---|
+| `0.10.0-r3`（vc12） | `deliverables\0.10.0-r3\FastGallery-0.10.0-r3-arm64.apk` | 16,143,393 B | `499D76C6A68396C10492645DCBE31C640DDC0A4FC8D1FDBFF229595D8CE70E66` |
+| `0.10.0-r3`（vc12） | `deliverables\0.10.0-r3\FastGallery-0.10.0-r3-universal.apk` | 28,512,044 B | `BB73038E148A898E37DD1397F6B9C8B32353C2C25AE8705EE2B231DD64BCC308` |
+| `0.9.2-r2`（vc11） | `deliverables\0.9.2-r2\FastGallery-0.9.2-r2-arm64.apk` | 16,128,020 B | `96A8976B989E92E9E72388580125219205928B750642FD9FB41DDBD29F997DA0` |
+
+R3 只换外观（`.kt` 一行未改），细节见 `docs/R3-UI交付报告.md`。
 
 ## 4. 签名（这一步别马虎）
 
@@ -152,7 +162,7 @@ docs/                     行为规格表、架构说明、测试报告、各阶
 
 1. **体积 28.5MB（通用包）/ 16.1MB（arm64 包）**，超出计划里"<10MB"的估计。原因：`avif-coder 2.2.1` 自带 aom/x265/heif/de265 编码与解码库，`libcoder.so` 对它们是 DT_NEEDED 硬依赖，裁不掉（详见 `docs/P8-交付报告.md` §3）。
 2. **HarmonyOS NEXT（纯血鸿蒙）装不了**，那是 ArkTS，另一套工程。
-3. **真机矩阵仍未跑过**：所有验证都在 `emulator-5554`（API 36 x86_64）上完成，见 `docs/测试报告.md` §1。
+3. **真机矩阵**：R1（API 30/33/36 模拟器）之外，R2（手感与性能）与 R3（外观 + 回归）在真机 iQOO Z10 Turbo Pro（Android 16 / 1260×2800）上跑过；其它机型仍未覆盖，见 `docs/测试报告.md` §1 与 §10。
 4. 模拟器的 MediaProvider 不收 webp/heic，验格式要走**卡内直扫**（推 `/storage/0000-0000/` 下），这是模拟器的坑，不是 App 的问题。
 5. `adb shell screencap` 存到 `/sdcard/*.png` 会被索引进"根目录"，张数会抖动，截图请存 `/data/local/tmp`。
 6. 单帧静态 GIF 在查看器里也会显示"暂停"按钮（GIF 统一按动画路径处理），属观感小瑕疵。
@@ -166,5 +176,6 @@ docs/                     行为规格表、架构说明、测试报告、各阶
 | `docs/测试报告.md` | 机型矩阵、9 类格式验收、性能数据、欠账 |
 | `docs/P8-交付报告.md` | 打包改动、体积构成、SHA-256、验收对照 |
 | `docs/P9-签名交付报告.md` | 正式 keystore、证书指纹、三个签名包的体积与 SHA-256、升级注意 |
+| `docs/R3-UI交付报告.md` | R3 的图标规格、色板、主题组件、13 个布局改动、实测对照、两包 SHA-256、已知遗留 |
 | `docs/P1`–`P7-*.md` | 各阶段实施与实测报告 |
 | `docs/progress.md` | 逐阶段流水账（做了什么/没做什么/下一步） |

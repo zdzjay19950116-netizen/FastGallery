@@ -3,12 +3,13 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
+    android:layout_margin="5dp"
     android:clickable="true"
     android:focusable="true"
-    app:cardCornerRadius="10dp"
+    app:cardBackgroundColor="?attr/colorSurface"
+    app:cardCornerRadius="20dp"
     app:cardElevation="0dp"
-    app:strokeColor="#22808080"
+    app:strokeColor="@color/fg_divider"
     app:strokeWidth="1dp">
 
     <LinearLayout
@@ -16,12 +17,12 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="12dp">
+        android:padding="14dp">
 
         <ImageView
             android:id="@+id/cover"
-            android:layout_width="96dp"
-            android:layout_height="96dp"
+            android:layout_width="92dp"
+            android:layout_height="92dp"
             android:background="@color/cover_placeholder"
             android:contentDescription="@string/cover_desc"
             android:scaleType="centerCrop" />
@@ -29,7 +30,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="16dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -38,6 +39,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/all_photos"
+                android:textColor="@color/fg_text"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- R3：查看器黑底一律不动，只把工具条按钮与底部胶囊换成新配色的浅色版 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
@@ -79,27 +80,31 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/viewer_delete"
             android:src="@drawable/ic_delete"
-            app:tint="@android:color/white" />
+            app:tint="@color/viewer_danger" />
     </LinearLayout>
 
+    <!-- 底部的动图开关做成一颗浅胶囊，黑底上也看得清 -->
     <LinearLayout
         android:id="@+id/bottomBar"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="28dp"
-        android:background="#59000000"
+        android:background="@drawable/bg_viewer_pill"
         android:orientation="horizontal"
-        android:padding="4dp">
+        android:paddingStart="6dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="2dp">
 
         <TextView
             android:id="@+id/animButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?attr/selectableItemBackground"
-            android:paddingStart="16dp"
+            android:paddingStart="18dp"
             android:paddingTop="8dp"
-            android:paddingEnd="16dp"
+            android:paddingEnd="18dp"
             android:paddingBottom="8dp"
             android:text="@string/viewer_anim_pause"
             android:textColor="@android:color/white"

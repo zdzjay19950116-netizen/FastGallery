@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- R3：查看器单页。黑底与层级一律不动，只把角标换成亚麻系胶囊、提示字提亮一档 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -32,14 +33,14 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
-        android:layout_marginTop="12dp"
-        android:layout_marginEnd="12dp"
-        android:background="#66000000"
-        android:paddingStart="6dp"
-        android:paddingTop="2dp"
-        android:paddingEnd="6dp"
-        android:paddingBottom="2dp"
-        android:textColor="@android:color/white"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_media_badge"
+        android:paddingStart="8dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="3dp"
+        android:textColor="#FFF3E8"
         android:textSize="10sp"
         android:visibility="gone" />
 
@@ -50,7 +51,7 @@
         android:layout_gravity="center"
         android:padding="24dp"
         android:text="@string/viewer_decode_failed"
-        android:textColor="#CCFFFFFF"
+        android:textColor="@color/viewer_accent"
         android:textSize="15sp"
         android:visibility="gone" />
 
