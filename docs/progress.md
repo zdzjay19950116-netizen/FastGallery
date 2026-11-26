@@ -442,3 +442,45 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 1. 插上一台 Android 12–16 真机，按 `docs/P7交接.md` §3 的 8 条把 R-01~R-07 走完，同时收 500 张删除 / 冷启动 / 掉帧 / 热插拔四个数字
 2. 再找一台国产 ROM 补权限入口与删除授权
 3. R-08 需要 API 28 x86 镜像或一台能装 32 位包的旧真机；R-09 与 release 留给 P8 前统一处理
+
+---
+
+## P8 打包 + 签名配置 + 交付文档（2026-11-26）
+
+**口径**：照 §17.8 任务卡 + §16 交付物清单走，只做 release 打包、R8/keep、文档；不新加功能、不改交互语义、不升级依赖。
+**环境**：`emulator-5554`（API 36 x86_64）。**仍无真机**。
+报告：`docs/P8-交付报告.md`（体积构成、验收对照）、`docs/测试报告.md`（机型矩阵/9 格式/性能）、`docs/架构说明.md`（新增）。
+
+### 做了什么
+
+| 项 | 落地 |
+|---|---|
+| 签名配置 | `app/build.gradle.kts` 读根目录 `keystore.properties` 生成 `signingConfigs.release`；文件缺失不报错，继续出 unsigned 包。**jks 按约定留给用户自己生成**（README §4 有现成 keytool 命令） |
+| R8 | release 开 `isMinifyEnabled + isShrinkResources`；dex 约 1.86MB |
+| Proguard | `app/proguard-rules.pro` 按本地 aar 实际包名重写：`com.radzivon.bartoshyk.avif.coder` / `com.github.awxkee.avifcoil` / `com.github.penfeizhou.animation`，另加 Coil 解码包 keep 与注解/签名属性 |
+| ABI | 默认 `arm64-v8a + armeabi-v7a`（通用包 28.47MB）；`-PfgAbi=arm64` 出小包（16.10MB）；`-PfgAbi=x86` 只给模拟器验 R8 |
+| 版本 | `versionCode 8` / `versionName 0.8.0-p8` |
+| 文档 | 新增 `README.md`、`docs/架构说明.md`、`docs/测试报告.md`、`docs/P8-交付报告.md`；证据图 6 张进 `docs/screen/p8-*` |
+| 产物 | `F:\AndroidDev\deliverables\0.8.0-p8\`：universal 28,466,087B（sha256 `0f949e96…54a5`）、arm64 16,097,436B（sha256 `0b743e2d…d7a1`） |
+
+### 实测
+
+- **9 类格式（R8 release 包）**：JPG/PNG/静态 WebP/动图 WebP/GIF/HEIC/静态 AVIF/动图 AVIF/APNG 全部显示正常，三种动图在播（动图 AVIF 19/24→11/24、动图 WebP 07/24→10/24、APNG 1/24→3/24），附带静态 AVIF 10bit 也能解；角标只在动图出现
+- **删除**：卡内 `P8Fmt` 11→10 张，文件夹页 195→194，`logcat -b crash` 无记录
+- **冷启动**：release 包 `am start -W` 首次 503ms（COLD）/ force-stop 后 299ms，达标 <800ms（debug 包同机 1280ms）
+- **单测**：42 个全绿
+- **包体**：`aapt2` 核对 versionCode/Name、minSdk 30 / targetSdk 36、native-code 只有 arm64、**无 INTERNET 权限**
+
+### 没做的 / 卡点
+
+1. **正式签名包**：keystore 由用户生成，本轮只出 unsigned；补 `keystore.properties` 后 `assembleRelease` 一条命令即出签名包，需重新取 SHA-256
+2. **体积 <10MB 未达标**：通用包 28.47MB / arm64 包 16.10MB。查了 `libcoder.so` 的 ELF DT_NEEDED，硬依赖 aom/x265/heif/de265/dav1d，裁不掉；avif-coder 无 decoder-only 变体。可选方向见 `docs/P8-交付报告.md` §3
+3. **真机矩阵 / 500 张删除 / 真机冷启动 / 120Hz 掉帧 / 真实热插拔 / 国产 ROM**：沿用 P7 欠账，一条没清
+4. **API 30/33/35 回归**：本轮只在 API 36 跑
+5. **R-08 / R-09**：规格表 4 行 C 级与日期分组开关仍未闭合
+
+### 下一步
+
+1. 生成 `F:\AndroidDev\keystore\fastgallery.jks` + 填 `keystore.properties` → 出正式签名包 → 回填 SHA-256（**keystore 务必备份两份**）
+2. 插一台 Android 12–16 真机，按 `docs/P7交接.md` §3 清 R-01~R-07 与四个性能数字
+3. 若确实要小包：另开一轮做 decoder-only 方案（P9），必须重验 9 格式

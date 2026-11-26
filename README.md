@@ -1,0 +1,154 @@
+# 极速图库 FastGallery
+
+纯本地、零联网、零广告的安卓图库，以快图浏览（QuickPic）为行为参照。打开就是"有图的文件夹"，点进去是缩略图墙，滑动跟手，长按多选，删图不转圈，AVIF / 动图 WebP / APNG 直接能看，视频点一下交给系统播放器。
+
+- 版本：`0.8.0-p8`（versionCode 8）
+- 包名：`com.fastgallery.local`
+- 系统：Android 11–16（`minSdk 30` / `targetSdk 36` / `compileSdk 36`）
+- 用途：只自用、侧载安装，不上架
+
+## 1. 它做什么、不做什么
+
+做：文件夹视图 / 网格浏览（2–6 列捏合变列）/ 大图查看器（双击、双指、下拉退出、左右翻页）/ 动图播放 / 视频封面 + 外部播放 / 批量删除 + 回收站 / 排序与隐藏 / TF·SD·OTG 卡一并列出。
+
+不做：云同步、账号、**任何网络请求（Manifest 里没有 INTERNET 权限）**、图片编辑、内置视频播放器、AI 分类、多语言。
+
+## 2. 构建环境
+
+| 组件 | 版本 / 位置 |
+|---|---|
+| JDK | 17（本机 `F:\AndroidDev\tools\jdk-17`） |
+| Android SDK | `F:\AndroidDev\sdk`（platform 36、build-tools 36.0.0） |
+| 构建 | AGP 8.13.2 + Gradle 8.x + Kotlin 2.2.21 |
+| 依赖版本 | 全部集中在 `gradle/libs.versions.toml`，**不要单独升级** |
+
+```powershell
+cd F:\AndroidDev\projects\FastGallery
+$env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"
+
+# 日常调试（debug 带 x86_64，能在模拟器上跑）
+.\gradlew.bat :app:assembleDebug
+
+# 单元测试（42 个，纯 JVM）
+.\gradlew.bat :app:testDebugUnitTest
+```
+
+> 这台机器没稳定外网，日常构建请加 `--offline`；只有第一次拉新依赖（例如 release 变体的 `-release.aar`）才需要联网。本工程 release 变体已经补拉过一次，现在 `--offline` 也能出 release 包。
+
+## 3. release 打包（三种 ABI 口径）
+
+```powershell
+# ① 通用包：arm64-v8a + armeabi-v7a，一个包装所有机器 —— 28.5 MB
+.\gradlew.bat :app:assembleRelease
+
+# ② arm64 小包：只留 arm64-v8a（现役 Android 12–16 手机都是 arm64）—— 16.1 MB
+.\gradlew.bat :app:assembleRelease -PfgAbi=arm64
+
+# ③ 模拟器验证包：额外带 x86_64，只用来在 AVD 上验 R8 后的功能，不进交付
+.\gradlew.bat :app:assembleRelease -PfgAbi=x86
+```
+
+产物在 `app\build\outputs\apk\release\`：没配签名时是 `app-release-unsigned.apk`，配好签名后是 `app-release.apk`。
+
+release 已开 `isMinifyEnabled + isShrinkResources`（R8），JNI 相关 keep 规则在 `app\proguard-rules.pro`，**改解码库必须重读这份规则**。
+
+## 4. 签名（这一步别马虎）
+
+签名文件丢了就**永远无法覆盖升级**，只能卸载重装、丢数据。请备份两份，其中一份放网盘。
+
+### 4.1 生成 keystore（只做一次）
+
+```powershell
+$env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"
+keytool -genkeypair -v -keystore F:\AndroidDev\keystore\fastgallery.jks `
+  -alias fastgallery -keyalg RSA -keysize 2048 -validity 36500 `
+  -storepass <自己设的口令> -keypass <同上> `
+  -dname "CN=FastGallery, OU=Personal, O=Local, L=Chongqing, ST=Chongqing, C=CN"
+```
+
+### 4.2 填 keystore.properties（在工程根目录，已被 .gitignore 忽略）
+
+```properties
+storeFile=F:/AndroidDev/keystore/fastgallery.jks
+storePassword=<和上面一致>
+keyAlias=fastgallery
+keyPassword=<和上面一致>
+```
+
+四项齐全后，`.\gradlew.bat :app:assembleRelease` 会直接产出已签名的 `app-release.apk`；四项没齐不会报错，只是继续出未签名包。
+
+### 4.3 不想动 Gradle 时，也可以手工签
+
+```powershell
+F:\AndroidDev\sdk\build-tools\36.0.0\apksigner.bat sign `
+  --ks F:\AndroidDev\keystore\fastgallery.jks --ks-key-alias fastgallery `
+  --out FastGallery-0.8.0-universal.apk FastGallery-0.8.0-universal-unsigned.apk
+```
+
+校验与取指纹：
+
+```powershell
+apksigner.bat verify --print-certs FastGallery-0.8.0-universal.apk
+```
+
+## 5. 安装与首次授权
+
+```powershell
+F:\AndroidDev\sdk\platform-tools\adb.exe install -r app\build\outputs\apk\release\app-release.apk
+```
+
+首次启动按引导给两项权限：
+
+1. **读取图片/视频**（33+ 是 `READ_MEDIA_IMAGES/VIDEO`，32 及以下是 `READ_EXTERNAL_STORAGE`）
+2. **所有文件访问**（`MANAGE_EXTERNAL_STORAGE`）—— 不给也能用，但删除会退化成每批一次系统确认框，SD 卡也读不全
+
+部分国产 ROM 的"所有文件访问"入口很深，App 已内置多层 Intent 兜底；仍跳不过去就在系统设置里手动搜"所有文件访问"。
+
+## 6. 改包名 / 换图标 / 改名字
+
+| 要改 | 改哪里 |
+|---|---|
+| 包名 | `app/build.gradle.kts` 的 `namespace` + `applicationId`（两处一起改，Provider 的 authority 用的是 `${applicationId}`，会自动跟着变） |
+| 应用名 | `app/src/main/res/values/strings.xml` 的 `app_name` |
+| 图标 | `app/src/main/res/drawable/ic_launcher.*` 直接替换（Manifest 引用的是这个名字）；想上自适应图标就新建 `mipmap-anydpi-v26/ic_launcher.xml` 并改 Manifest 引用 |
+| 版本号 | `app/build.gradle.kts` 的 `versionCode` / `versionName` |
+
+## 7. 目录结构
+
+```
+app/src/main/java/com/fastgallery/local/
+├─ FastGalleryApp.kt      Application：ServiceLocator + Coil 解码器注册 + 退后台放内存
+├─ core/                  调度器、日志、权限、系统栏
+├─ data/
+│  ├─ media/              卷枚举、MediaStore 查询、卡内直扫、分页源
+│  ├─ db/                 Room：folder_index / volumes / hidden_folder / trash_meta / pending_delete
+│  ├─ repo/               FolderRepository（聚合+刷新）、GridRepository（分页+排序）
+│  └─ prefs/              排序 / 视频开关 / 删除方式
+├─ image/                 缩略图三级缓存、封面拼贴、格式嗅探、动图识别、查看器解码规划
+├─ delete/                DeleteEngine（三条删除路径）、TrashStore（回收站）
+├─ media/                 视频外部播放
+└─ ui/                    folders / grid / viewer / settings / trash / common
+
+docs/                     行为规格表、架构说明、测试报告、各阶段报告、证据截图
+（压测素材与 9 类格式样本在工程外的 F:\AndroidDev\testdata\p8formats）
+```
+
+## 8. 已知限制
+
+1. **体积 28.5MB（通用包）/ 16.1MB（arm64 包）**，超出计划里"<10MB"的估计。原因：`avif-coder 2.2.1` 自带 aom/x265/heif/de265 编码与解码库，`libcoder.so` 对它们是 DT_NEEDED 硬依赖，裁不掉（详见 `docs/P8-交付报告.md` §3）。
+2. **HarmonyOS NEXT（纯血鸿蒙）装不了**，那是 ArkTS，另一套工程。
+3. **真机矩阵仍未跑过**：所有验证都在 `emulator-5554`（API 36 x86_64）上完成，见 `docs/测试报告.md` §1。
+4. 模拟器的 MediaProvider 不收 webp/heic，验格式要走**卡内直扫**（推 `/storage/0000-0000/` 下），这是模拟器的坑，不是 App 的问题。
+5. `adb shell screencap` 存到 `/sdcard/*.png` 会被索引进"根目录"，张数会抖动，截图请存 `/data/local/tmp`。
+6. 单帧静态 GIF 在查看器里也会显示"暂停"按钮（GIF 统一按动画路径处理），属观感小瑕疵。
+
+## 9. 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| `docs/行为规格表.md` | P0 冻结的行为口径（R1–R20、Q1–Q14、D1–D8）。**改交互先改它** |
+| `docs/架构说明.md` | 分层、数据流、三级缓存、删除三路径 |
+| `docs/测试报告.md` | 机型矩阵、9 类格式验收、性能数据、欠账 |
+| `docs/P8-交付报告.md` | 打包改动、体积构成、SHA-256、验收对照 |
+| `docs/P1`–`P7-*.md` | 各阶段实施与实测报告 |
+| `docs/progress.md` | 逐阶段流水账（做了什么/没做什么/下一步） |
