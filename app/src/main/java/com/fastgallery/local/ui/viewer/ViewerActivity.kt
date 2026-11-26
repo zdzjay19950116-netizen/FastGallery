@@ -25,6 +25,7 @@ import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ActivityViewerBinding
 import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.ViewerImageLoader
+import com.fastgallery.local.media.VideoLauncher
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -63,6 +64,18 @@ class ViewerActivity : AppCompatActivity() {
     private var pendingScroll = -1
     private var barsVisible = true
 
+    /** P5：拉起过外部播放器，回来要重绑当前页（文件可能被播放器删了） */
+    private var openedExternal = false
+
+    override fun onResume() {
+        super.onResume()
+        if (!openedExternal) return
+        openedExternal = false
+        // 只重绑当前页，不重建 Adapter、不动位置：位置与页码都保持原样
+        adapter.notifyItemChanged(currentPosition)
+        binding.pager.post { settleCurrentPage() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityViewerBinding.inflate(layoutInflater)
@@ -95,6 +108,9 @@ class ViewerActivity : AppCompatActivity() {
             onSingleTap = { toggleBars() },
             onZoomChanged = { zoomed -> if (zoomed) binding.pagerHost.resetState() },
             onPageStateChanged = { refreshBars() },
+            onVideoPlay = { item ->
+                openedExternal = VideoLauncher.open(this, item)
+            },
         )
         binding.pager.adapter = adapter
 
@@ -214,8 +230,8 @@ class ViewerActivity : AppCompatActivity() {
 
     private fun preloadNeighbors() {
         val neighbors = ArrayList<MediaItem>(2)
-        adapter.item(currentPosition - 1)?.let { neighbors.add(it) }
-        adapter.item(currentPosition + 1)?.let { neighbors.add(it) }
+        adapter.item(currentPosition - 1)?.let { if (!it.isVideo) neighbors.add(it) }
+        adapter.item(currentPosition + 1)?.let { if (!it.isVideo) neighbors.add(it) }
         if (neighbors.isNotEmpty()) imageLoader.preload(neighbors, ViewerAdapter.NEIGHBOR_SCALE)
         if (adapter.itemCount - 1 - currentPosition < 2) viewModel.ensureLoaded(currentPosition + 2)
     }

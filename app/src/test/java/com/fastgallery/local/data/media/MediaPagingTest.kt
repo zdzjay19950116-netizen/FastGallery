@@ -78,4 +78,46 @@ class MediaPagingTest {
         assertNull(MediaBadges.of("e.png", "image/png"))
         assertNull(MediaBadges.of("f.jpg", "image/jpeg"))
     }
+
+    @Test
+    fun videoBadge_isDurationLabel() {
+        assertEquals("00:30", MediaBadges.durationLabel(30_000))
+        assertEquals("01:00", MediaBadges.durationLabel(60_000))
+        assertEquals("1:01:01", MediaBadges.durationLabel(3_661_000))
+        // 卡上直扫的视频不读时长，角标交给 UI 退成"视频"二字
+        assertNull(MediaBadges.durationLabel(0))
+        assertNull(MediaBadges.durationLabel(-1))
+    }
+
+    /** 图片与视频是两个 _ID 空间：同秒撞页时同一项可能被两个源各返回一次，合并层必须挡住 */
+    @Test
+    fun merged_dropsBoundaryDuplicatesAcrossSources() = runBlocking {
+        val shared = item("dup", 100)
+        val merged = MergedPageSource(
+            listOf(
+                RepeatSource(listOf(shared, item("a1", 90))),
+                RepeatSource(listOf(shared, item("b1", 80))),
+            ),
+        )
+
+        val page1 = merged.loadPage(after = null, limit = 3)
+        assertEquals(listOf("dup", "a1", "b1"), page1.map { it.ref })
+
+        // 第二页两个源又把 dup 还了回来（模拟游标边界重复），应当被 previousRefs 挡掉
+        val merged2 = MergedPageSource(
+            listOf(
+                RepeatSource(listOf(shared, item("a2", 70))),
+                RepeatSource(listOf(shared, item("b2", 60))),
+            ),
+        )
+        val first = merged2.loadPage(after = null, limit = 1)
+        assertEquals(listOf("dup"), first.map { it.ref })
+        val second = merged2.loadPage(after = MediaCursor.of(first.last()), limit = 2)
+        assertEquals(listOf("a2", "b2"), second.map { it.ref })
+    }
+
+    /** 每次调用都返回同一批（不理会游标），专门用来制造"边界重复" */
+    private class RepeatSource(private val items: List<MediaItem>) : MediaPageSource {
+        override suspend fun loadPage(after: MediaCursor?, limit: Int): List<MediaItem> = items.take(limit)
+    }
 }

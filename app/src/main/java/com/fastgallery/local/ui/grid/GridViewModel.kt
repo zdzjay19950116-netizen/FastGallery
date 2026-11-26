@@ -8,8 +8,10 @@ import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaPageSource
+import com.fastgallery.local.data.prefs.ViewPrefs
 import com.fastgallery.local.data.repo.GridRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,10 +25,14 @@ import kotlinx.coroutines.launch
  */
 class GridViewModel(
     private val repository: GridRepository,
+    private val prefs: ViewPrefs,
     private val volumeId: String,
     private val folderPath: String,
     private val allPhotos: Boolean,
 ) : ViewModel() {
+
+    /** 当前"视频是否混排"（菜单勾选状态从这里取，避免 UI 自己读 SharedPreferences） */
+    val showVideos: Boolean get() = prefs.showVideos
 
     data class UiState(
         val items: List<MediaItem> = emptyList(),
@@ -43,6 +49,12 @@ class GridViewModel(
     private var cursor: MediaCursor? = null
     private var loadJob: Job? = null
 
+    /**
+     * 每次 reset 自增。重载会 cancel 上一轮，但 cancel 是协作式的——旧任务可能正好在
+     * `loadPage` 里还没走到下一个挂起点，回来后必须靠这个序号把自己丢掉。
+     */
+    private var generation = 0
+
     init {
         loadNextPage(reset = true)
     }
@@ -58,6 +70,21 @@ class GridViewModel(
         loadNextPage(reset = true)
     }
 
+    /** 从外部播放器回来 / 切换视频开关后重扫：重建数据源并回到第一页（位置由 Activity 记着再恢复） */
+    fun reload() {
+        loadNextPage(reset = true)
+    }
+
+    /**
+     * 切换"显示视频"（§17.5）：落盘后立刻重建数据源。
+     * 关掉时 GridRepository 连视频源都不建，不是为了少几行代码，是为了万张视频时不白跑一次游标。
+     */
+    fun setShowVideos(enabled: Boolean) {
+        if (prefs.showVideos == enabled) return
+        prefs.showVideos = enabled
+        loadNextPage(reset = true)
+    }
+
     /**
      * 恢复滚动位置用（P4）：保证已加载条数能盖住 [position]。
      * 只补页，不改既有翻页口径；Activity 在每次列表增长后会再调一次。
@@ -65,12 +92,18 @@ class GridViewModel(
     fun ensureLoadedUntil(position: Int) {
         if (position < items.size) return
         val current = _state.value
-        if (current.endReached || current.failed) return
+        if (current.loading || current.endReached || current.failed) return
         loadNextPage(reset = false)
     }
 
     private fun loadNextPage(reset: Boolean) {
-        if (loadJob?.isActive == true) return
+        if (reset) {
+            // 重载必须掐掉上一轮，否则旧任务的结果会在 clear() 之后被追加进来，列表出现重复项
+            loadJob?.cancel()
+        } else if (loadJob?.isActive == true) {
+            return
+        }
+        val requestGeneration = if (reset) ++generation else generation
         loadJob = viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
             if (reset) {
@@ -85,6 +118,8 @@ class GridViewModel(
             try {
                 val pageSource = source ?: openSource().also { source = it }
                 val page = pageSource.loadPage(cursor, PAGE_SIZE)
+                // 陈旧结果直接丢弃：期间已经又发生了一次重载
+                if (!isActive || requestGeneration != generation) return@launch
                 if (page.isEmpty()) {
                     _state.value = _state.value.copy(
                         items = ArrayList(items),
@@ -129,13 +164,14 @@ class GridViewModel(
 
         fun factory(
             repository: GridRepository,
+            prefs: ViewPrefs,
             volumeId: String,
             folderPath: String,
             allPhotos: Boolean,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GridViewModel(repository, volumeId, folderPath, allPhotos) as T
+                GridViewModel(repository, prefs, volumeId, folderPath, allPhotos) as T
         }
     }
 }

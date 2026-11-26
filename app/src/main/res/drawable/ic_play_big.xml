@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 查看器里视频页中央的大播放按钮 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp"
+    android:height="56dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <path
+        android:fillColor="#66000000"
+        android:pathData="M28,4C41.255,4 52,14.745 52,28C52,41.255 41.255,52 28,52C14.745,52 4,41.255 4,28C4,14.745 14.745,4 28,4Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M23,18L38,28L23,38Z" />
+</vector>

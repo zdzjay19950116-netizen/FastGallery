@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 视频格子的居中播放标记（§17.5：封面 + 时长角标 + 能看出是视频） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <path
+        android:fillColor="#80000000"
+        android:pathData="M14,3C20.075,3 25,7.925 25,14C25,20.075 20.075,25 14,25C7.925,25 3,20.075 3,14C3,7.925 7.925,3 14,3Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11.5,9.5L19,14L11.5,18.5Z" />
+</vector>

@@ -28,6 +28,11 @@ class FoldersViewModel(private val repository: FolderRepository) : ViewModel() {
         repository.onResumeCheck()
     }
 
+    /** P5：切换"显示只有视频的文件夹"，只重算展示口径，不重扫（§5.1） */
+    fun setShowVideoFolders(enabled: Boolean) {
+        repository.setShowVideoFolders(enabled)
+    }
+
     override fun onCleared() {
         repository.stop()
         super.onCleared()

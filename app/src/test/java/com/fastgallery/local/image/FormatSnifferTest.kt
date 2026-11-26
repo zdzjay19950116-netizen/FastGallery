@@ -72,4 +72,40 @@ class FormatSnifferTest {
         assertFalse(FormatSniffer.looksLikeImageByName("clip.mp4"))
         assertFalse(FormatSniffer.looksLikeImageByName("readme"))
     }
+
+    @Test
+    fun detects_video_containers_by_magic() {
+        // mp4 / mov / 3gp 都是 ISO-BMFF，靠 ftyp 的 brand 家族判定
+        val mp4 = bytes(byteArrayOf(0, 0, 0, 0x18), "ftypisom", "mp42")
+        assertEquals(FormatSniffer.Kind.MP4, FormatSniffer.sniff(tempFile(mp4)))
+
+        val quickTime = bytes(byteArrayOf(0, 0, 0, 0x14), "ftypqt  ")
+        assertEquals(FormatSniffer.Kind.MP4, FormatSniffer.sniff(tempFile(quickTime)))
+
+        val mkv = bytes(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), "matroska")
+        assertEquals(FormatSniffer.Kind.MKV, FormatSniffer.sniff(tempFile(mkv)))
+
+        val webm = bytes(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), "webm")
+        assertEquals(FormatSniffer.Kind.WEBM, FormatSniffer.sniff(tempFile(webm)))
+
+        // AVI 与 WEBP 共用 RIFF 头，靠偏移 8 的 FourCC 区分
+        val avi = bytes("RIFF", byteArrayOf(0, 0, 0, 0), "AVI LIST")
+        assertEquals(FormatSniffer.Kind.AVI, FormatSniffer.sniff(tempFile(avi)))
+
+        val ts = bytes(0x47, 0x40, 0x11, 0x10)
+        assertEquals(FormatSniffer.Kind.TS, FormatSniffer.sniff(tempFile(ts)))
+    }
+
+    @Test
+    fun video_kinds_are_flagged_as_video_not_image() {
+        assertTrue(FormatSniffer.Kind.MP4.isVideo)
+        assertFalse(FormatSniffer.Kind.MP4.isImage)
+        assertTrue(FormatSniffer.Kind.JPEG.isImage)
+        assertFalse(FormatSniffer.Kind.AVIF.isVideo)
+
+        assertTrue(FormatSniffer.looksLikeVideoByName("VID_2024.MP4"))
+        assertTrue(FormatSniffer.looksLikeVideoByName("movie.mkv"))
+        assertTrue(FormatSniffer.looksLikeVideoByName("clip.3gp"))
+        assertFalse(FormatSniffer.looksLikeVideoByName("IMG_0001.JPG"))
+    }
 }

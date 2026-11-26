@@ -16,6 +16,17 @@
         android:layout_gravity="center"
         android:indeterminateTint="@android:color/white" />
 
+    <!-- P5：视频页中央的大播放按钮，点一下交给外部播放器 -->
+    <ImageView
+        android:id="@+id/playButton"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/video_play"
+        android:src="@drawable/ic_play_big"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/badge"
         android:layout_width="wrap_content"

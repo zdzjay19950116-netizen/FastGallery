@@ -127,6 +127,10 @@ class ThumbnailLoader(
 
     private fun decodeSource(request: ThumbRequest, targetPx: Int): Bitmap? {
         val target = Size(targetPx, targetPx)
+        if (request.isVideo) {
+            // 视频封面：内置卷走系统缩略图，卡上文件走抽帧（[VideoFrames] 内部已分好）
+            return VideoFrames.cover(appContext, request.ref, targetPx)
+        }
         val raw = if (request.ref.startsWith("content://")) {
             resolver.loadThumbnail(Uri.parse(request.ref), target, null)
         } else {

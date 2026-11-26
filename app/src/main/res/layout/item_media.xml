@@ -19,6 +19,16 @@
         android:background="@color/selection_scrim"
         android:visibility="gone" />
 
+    <!-- P5：视频格子中央的播放标记，图片格子隐藏 -->
+    <ImageView
+        android:id="@+id/playIcon"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/video_play"
+        android:src="@drawable/ic_play"
+        android:visibility="gone" />
+
     <ImageView
         android:id="@+id/selectionCheck"
         android:layout_width="22dp"

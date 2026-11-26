@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P5：网格页只有一项设置——视频是否与图片混排（§17.5「设置可关」）。P6 建设置页后挪过去 -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_show_videos"
+        android:checkable="true"
+        android:title="@string/menu_show_videos"
+        app:showAsAction="never" />
+</menu>

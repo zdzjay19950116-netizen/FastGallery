@@ -25,6 +25,7 @@ import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
+import com.fastgallery.local.data.prefs.ViewPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,8 +47,7 @@ import java.util.Collections
  * 3. ContentObserver 300ms 防抖，只重扫内置卷
  * 4. onResume 轻量校验：卷集合变了、或距上次刷新超过 5 分钟才真扫
  * 5. 拔卡：取消该卷扫描、删该卷缓存行、清封面缓存键
- *
- * P2 不碰缩略图管线（P3），也不做删除/视频（P5/P6）。
+ * 6. P5：内置卷同时聚合视频（只计数，不影响"只有视频的目录默认不显示"——那是展示层的过滤）
  */
 class FolderRepository(
     private val context: Context,
@@ -55,12 +55,14 @@ class FolderRepository(
     private val volumeEnumerator: VolumeEnumerator,
     private val mediaStoreSource: MediaStoreSource,
     private val directScanner: DirectScanner,
+    private val prefs: ViewPrefs,
     private val onVolumeKeysEvicted: () -> Unit = {},
 ) {
 
     private data class Snapshot(
         val groups: List<VolumeGroup>,
         val totalImages: Int,
+        val totalVideos: Int,
         val allCoverRefs: List<String>,
     )
 
@@ -127,6 +129,10 @@ class FolderRepository(
             }.map { it.id }.toSet()
             val known = _state.value.groups.map { it.volume.volumeId }.toSet()
             val volumeSetChanged = mountedNow != known
+            if (prefsChangedSincePublish()) {
+                // 开关在网格页改过：先按新口径重算一次展示（只读库，不扫盘）
+                publish(withContext(Dispatchers.IO) { readSnapshot(mountedNow) }, fromCache = true)
+            }
             val stale = System.currentTimeMillis() - lastRefreshAt > LIGHT_CHECK_INTERVAL_MS
             if (volumeSetChanged || stale) {
                 Lg.i("P2Perf onResume refresh changed=$volumeSetChanged stale=$stale")
@@ -134,6 +140,25 @@ class FolderRepository(
             }
         }
     }
+
+    /**
+     * 切换"显示视频文件夹"（§5.1）：只改展示口径，立刻按库里的 videoCount 重算，不重扫。
+     * 已经在 P5 建好了视频计数，所以这个开关是 O(读库)，切了不会转圈。
+     */
+    fun setShowVideoFolders(enabled: Boolean) {
+        if (prefs.showVideoFolders == enabled) return
+        prefs.showVideoFolders = enabled
+        scope.launch {
+            val mounted = withContext(Dispatchers.IO) {
+                runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
+            }.map { it.id }.toSet()
+            publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = true)
+            Lg.i("P5 showVideoFolders=$enabled republished folders=${_state.value.groups.sumOf { it.folders.size }}")
+        }
+    }
+
+    private fun prefsChangedSincePublish(): Boolean =
+        _state.value.showVideos != prefs.showVideos || _state.value.showVideoFolders != prefs.showVideoFolders
 
     // ------------------------------------------------------------------ 全量刷新
 
@@ -195,7 +220,8 @@ class FolderRepository(
                 directScanner.scan(volume) { volume.id in cancelledVolumes }
             }
         } else {
-            mediaStoreSource.queryImages(volume)
+            // 图片 + 视频分两次查（Video 集合才有 DURATION）；聚合层把两份结果按目录合并
+            mediaStoreSource.queryImages(volume) + mediaStoreSource.queryVideos(volume)
         }
     } catch (t: Throwable) {
         Lg.e("scan volume ${volume.id} failed", t)
@@ -212,7 +238,7 @@ class FolderRepository(
                 path = agg.path,
                 displayName = FolderAggregator.displayNameFor(agg.path),
                 imageCount = agg.imageCount,
-                videoCount = 0, // P5 再填
+                videoCount = agg.videoCount,
                 coverRefs = agg.coverRefs.joinToString("\n"),
                 latestModified = agg.latestModified,
                 scannedAt = now,
@@ -221,6 +247,7 @@ class FolderRepository(
         val changed = entities.filter { entity ->
             val old = existing[entity.path]
             old == null || old.imageCount != entity.imageCount ||
+                old.videoCount != entity.videoCount ||
                 old.latestModified != entity.latestModified || old.coverRefs != entity.coverRefs
         }
         if (changed.isNotEmpty()) dao.upsert(changed)
@@ -250,28 +277,34 @@ class FolderRepository(
             .mapNotNull { volume ->
                 val folders = rows
                     .filter { it.volumeId == volume.volumeId }
+                    // §5.1：只有视频的目录默认不显示；开关打开后才进列表（不重扫库，只重算展示）
+                    .filter { it.imageCount > 0 || (prefs.showVideoFolders && it.videoCount > 0) }
                     .sortedWith(compareByDescending<FolderIndexEntity> { it.latestModified }.thenBy { it.path })
                 if (folders.isEmpty()) null else VolumeGroup(volume, folders)
             }
         val totalImages = groups.sumOf { group -> group.folders.sumOf { it.imageCount } }
+        val totalVideos = groups.sumOf { group -> group.folders.sumOf { it.videoCount } }
         val allCoverRefs = groups
             .flatMap { it.folders }
             .sortedByDescending { it.latestModified }
             .flatMap { it.coverRefList() }
             .take(FolderAggregator.COVER_COUNT)
-        return Snapshot(groups, totalImages, allCoverRefs)
+        return Snapshot(groups, totalImages, totalVideos, allCoverRefs)
     }
 
     private fun publish(snapshot: Snapshot, fromCache: Boolean) {
         _state.value = FoldersUiState(
             groups = snapshot.groups,
             totalImages = snapshot.totalImages,
+            totalVideos = snapshot.totalVideos,
             allCoverRefs = snapshot.allCoverRefs,
             loading = false,
             fromCache = fromCache,
             needsReadPermission = !PermissionGate.hasReadPermission(context),
             needsAllFilesAccess = !PermissionGate.hasAllFilesAccess(),
             lastRefreshAt = lastRefreshAt,
+            showVideos = prefs.showVideos,
+            showVideoFolders = prefs.showVideoFolders,
         )
     }
 

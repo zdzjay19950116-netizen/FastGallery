@@ -8,6 +8,9 @@ package com.fastgallery.local.data.media
  * - "/storage/1234-ABCD/DCIM/Camera/a.jpg"  可移动卷，走文件解码取封面（卡上不调 loadThumbnail，见 §5.5）
  *
  * modified 统一用"秒"，与 MediaStore.DATE_MODIFIED 对齐；文件直扫时 lastModified()/1000。
+ *
+ * durationMs：视频时长（毫秒），图片恒为 0。P5 只在内置卷填它——卡上直扫时逐个文件开
+ * MediaMetadataRetriever 会把扫卡拖慢几倍（§5.5 的 0.3–0.6s 预算就没了），卡上视频不填。
  */
 data class MediaEntry(
     val volumeId: String,
@@ -17,4 +20,5 @@ data class MediaEntry(
     val size: Long,
     val mimeType: String?,
     val isVideo: Boolean = false,
+    val durationMs: Long = 0L,
 )

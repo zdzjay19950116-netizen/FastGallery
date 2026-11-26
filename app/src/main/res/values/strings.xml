@@ -20,6 +20,7 @@
     <!-- P3 网格页 -->
     <string name="grid_title">全部照片</string>
     <string name="grid_subtitle">%1$d 张</string>
+    <string name="grid_subtitle_videos">%1$d 张 · %2$d 视频</string>
     <string name="grid_selected">已选 %1$d 项</string>
     <string name="grid_select_all">全选</string>
     <string name="grid_select_none">取消全选</string>
@@ -38,4 +39,14 @@
     <string name="viewer_anim_play">继续</string>
     <string name="viewer_animated">动图</string>
     <string name="viewer_decode_failed">该格式无法解码</string>
+
+    <!-- P5 视频 -->
+    <string name="folder_count_videos">%1$d 张 · %2$d 视频</string>
+    <string name="volume_header_videos">%1$s · %2$d 张 · %3$d 视频</string>
+    <string name="menu_show_videos">显示视频</string>
+    <string name="menu_show_video_folders">显示只有视频的文件夹</string>
+    <string name="video_open_with">用其他应用打开</string>
+    <string name="video_no_handler">没有可用的视频播放器，请先安装一个能播放视频的应用</string>
+    <string name="video_play">播放视频</string>
+    <string name="video_badge">视频</string>
 </resources>

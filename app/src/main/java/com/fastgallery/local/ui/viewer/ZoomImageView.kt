@@ -36,6 +36,9 @@ class ZoomImageView @JvmOverloads constructor(
     var onSingleTap: (() -> Unit)? = null
     var onZoomChanged: ((Boolean) -> Unit)? = null
 
+    /** P5：视频页只显示封面，不参与缩放（否则双击封面会放大一张"假图"） */
+    var isZoomEnabled: Boolean = true
+
     /** 相对"适应屏幕"的放大倍数 */
     private var scale = MIN_SCALE
     private var offsetX = 0f
@@ -59,12 +62,14 @@ class ZoomImageView @JvmOverloads constructor(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                if (!isZoomEnabled) return false
                 animator?.cancel()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (!isZoomEnabled) return false
                 val next = (scale * detector.scaleFactor).coerceIn(MIN_SCALE, MAX_SCALE)
                 zoomAround(next, detector.focusX, detector.focusY)
                 return true
@@ -78,6 +83,7 @@ class ZoomImageView @JvmOverloads constructor(
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!isZoomEnabled) return false
                 val target = if (isZoomed) MIN_SCALE else DOUBLE_TAP_SCALE
                 animateTo(target, e.x, e.y)
                 return true
@@ -144,7 +150,7 @@ class ZoomImageView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // 第二根手指一落下就抢住手势：宽高对称的捏合在 x 轴上也是"横拖"，
                 // 等 onScaleBegin 再抢已经晚了，翻页组件会在第一段 MOVE 里把整串事件 cancel 掉
-                parent?.requestDisallowInterceptTouchEvent(true)
+                if (isZoomEnabled) parent?.requestDisallowInterceptTouchEvent(true)
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

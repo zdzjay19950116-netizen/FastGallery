@@ -17,5 +17,7 @@ sealed interface FolderListItem {
         val volumeId: String = "",
         val path: String = "",
         val isRemovable: Boolean = false,
+        /** P5：该目录的视频数，>0 时计数文案变"x 张 · y 视频" */
+        val videoCount: Int = 0,
     ) : FolderListItem
 }

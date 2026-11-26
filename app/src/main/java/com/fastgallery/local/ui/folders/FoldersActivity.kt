@@ -68,6 +68,20 @@ class FoldersActivity : AppCompatActivity() {
 
         binding.permissionBanner.setOnClickListener { openAllFilesSettings() }
 
+        // P5：唯一的一个文件夹页设置，先放溢出菜单；P6 上设置页后挪过去
+        binding.toolbar.inflateMenu(R.menu.menu_folders)
+        binding.toolbar.menu.findItem(R.id.action_show_video_folders).isChecked =
+            ServiceLocator.viewPrefs.showVideoFolders
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            if (item.itemId == R.id.action_show_video_folders) {
+                item.isChecked = !item.isChecked
+                viewModel.setShowVideoFolders(item.isChecked)
+                true
+            } else {
+                false
+            }
+        }
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.state.collectLatest { render(it) }
@@ -126,16 +140,24 @@ class FoldersActivity : AppCompatActivity() {
             FolderListItem.Card(
                 key = ALL_PHOTOS_KEY,
                 title = getString(R.string.all_photos),
+                // "全部照片"的张数与网格口径一致：关掉视频混排时不把视频算进去
                 count = state.totalImages,
+                videoCount = if (state.showVideos) state.totalVideos else 0,
                 refs = state.allCoverRefs,
                 allPhotos = true,
             ),
         )
         state.groups.forEach { group ->
+            val groupImages = group.folders.sumOf { it.imageCount }
+            val groupVideos = if (state.showVideos) group.folders.sumOf { it.videoCount } else 0
             rows.add(
                 FolderListItem.Header(
-                    title = getString(R.string.volume_header, volumeName(group.volume), group.folders.sumOf { it.imageCount }),
-                    count = group.folders.sumOf { it.imageCount },
+                    title = if (groupVideos > 0) {
+                        getString(R.string.volume_header_videos, volumeName(group.volume), groupImages, groupVideos)
+                    } else {
+                        getString(R.string.volume_header, volumeName(group.volume), groupImages)
+                    },
+                    count = groupImages,
                 ),
             )
             group.folders.forEach { folder ->
@@ -144,6 +166,7 @@ class FoldersActivity : AppCompatActivity() {
                         key = "${folder.volumeId}/${folder.path}",
                         title = folder.displayName.ifBlank { getString(R.string.folder_root) },
                         count = folder.imageCount,
+                        videoCount = if (state.showVideos) folder.videoCount else 0,
                         refs = folder.coverRefList(),
                         volumeId = folder.volumeId,
                         path = folder.path,
@@ -189,6 +212,7 @@ class FoldersActivity : AppCompatActivity() {
                 title = card.title,
                 allPhotos = card.allPhotos,
                 count = card.count,
+                videoCount = card.videoCount,
             ),
         )
     }

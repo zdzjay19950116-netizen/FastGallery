@@ -17,6 +17,7 @@ import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.databinding.ActivityGridBinding
+import com.fastgallery.local.media.VideoLauncher
 import com.fastgallery.local.ui.viewer.ViewerActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -37,6 +38,7 @@ class GridActivity : AppCompatActivity() {
     private val viewModel: GridViewModel by viewModels {
         GridViewModel.factory(
             repository = ServiceLocator.gridRepository,
+            prefs = ServiceLocator.viewPrefs,
             volumeId = intent.getStringExtra(EXTRA_VOLUME_ID).orEmpty(),
             folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
             allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
@@ -46,6 +48,9 @@ class GridActivity : AppCompatActivity() {
     private val spanPrefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
     private var spanCount = DEFAULT_SPAN
     private var totalCount = 0
+
+    /** P5：目录里的视频数；副标题和查看器总数都按"开关是否打开"算 */
+    private var totalVideoCount = 0
     private var idleJob: kotlinx.coroutines.Job? = null
 
     /** P4：从查看器返回 / 重建后要恢复到的位置（-1 表示不需要恢复） */
@@ -54,6 +59,9 @@ class GridActivity : AppCompatActivity() {
 
     /** 打开过查看器：查看器会把缩略图 L1 清掉，回来时要重新绑一次可见项 */
     private var reopenedFromViewer = false
+
+    /** P5：刚从外部播放器回来，要重扫当前目录（播放器里可能删/改了文件，§8） */
+    private var pendingExternalRefresh = false
 
     private lateinit var scrollListener: RecyclerView.OnScrollListener
 
@@ -64,6 +72,7 @@ class GridActivity : AppCompatActivity() {
 
         spanCount = spanPrefs.getInt(KEY_SPAN, DEFAULT_SPAN).coerceIn(GridTouchController.MIN_SPAN, GridTouchController.MAX_SPAN)
         totalCount = intent.getIntExtra(EXTRA_COUNT, 0)
+        totalVideoCount = intent.getIntExtra(EXTRA_VIDEO_COUNT, 0)
         pendingScrollPosition = savedInstanceState?.getInt(STATE_FIRST_POSITION, -1) ?: -1
         pendingScrollOffset = savedInstanceState?.getInt(STATE_FIRST_OFFSET, 0) ?: 0
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(R.string.grid_title) }
@@ -119,7 +128,19 @@ class GridActivity : AppCompatActivity() {
         binding.recycler.addOnScrollListener(scrollListener)
 
         binding.toolbar.title = title
-        binding.toolbar.subtitle = getString(R.string.grid_subtitle, totalCount)
+        binding.toolbar.subtitle = subtitleText()
+        binding.toolbar.inflateMenu(R.menu.menu_grid)
+        binding.toolbar.menu.findItem(R.id.action_show_videos).isChecked = viewModel.showVideos
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            if (item.itemId == R.id.action_show_videos) {
+                item.isChecked = !item.isChecked
+                val enabled = item.isChecked
+                reloadKeepingPosition { viewModel.setShowVideos(enabled) }
+                true
+            } else {
+                false
+            }
+        }
         binding.toolbar.setNavigationOnClickListener {
             if (adapter.selectionMode) {
                 exitSelection()
@@ -163,10 +184,26 @@ class GridActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingExternalRefresh) {
+            pendingExternalRefresh = false
+            // 从外部播放器回来：重扫当前目录，但滚动位置不动（§11.5 / §8）
+            reloadKeepingPosition { viewModel.reload() }
+            return
+        }
         if (!reopenedFromViewer) return
         reopenedFromViewer = false
         // 查看器进场时清掉了缩略图 L1，这里从 L2 重新绑回来（毫秒级，位置不动）
         binding.recycler.doOnLayout { rebindVisibleItems() }
+    }
+
+    /** 记下当前位置再执行一次重载：重载会清空 Adapter，位置必须由 GridActivity 兜住 */
+    private fun reloadKeepingPosition(action: () -> Unit) {
+        val first = layoutManager.findFirstVisibleItemPosition()
+        if (first != RecyclerView.NO_POSITION) {
+            pendingScrollPosition = first
+            pendingScrollOffset = layoutManager.findViewByPosition(first)?.top ?: 0
+        }
+        action()
     }
 
     private fun rebindVisibleItems() {
@@ -226,11 +263,14 @@ class GridActivity : AppCompatActivity() {
             } else {
                 getString(R.string.grid_select_all)
             }
+            // 多选态下把溢出菜单收起来，否则和"全选"挤在同一个角落
+            binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = false
         } else {
             binding.toolbar.title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
                 .ifBlank { getString(R.string.grid_title) }
-            binding.toolbar.subtitle = getString(R.string.grid_subtitle, totalCount)
+            binding.toolbar.subtitle = subtitleText()
             binding.selectAll.visibility = View.GONE
+            binding.toolbar.menu.findItem(R.id.action_show_videos)?.isVisible = true
         }
     }
 
@@ -242,7 +282,12 @@ class GridActivity : AppCompatActivity() {
             syncSelectionUi()
             return
         }
-        if (adapter.itemOrNull(position) == null) return
+        val item = adapter.itemOrNull(position) ?: return
+        // §17.5：视频不在本 App 内播，直接交给外部播放器；回来时重扫当前目录
+        if (item.isVideo) {
+            if (VideoLauncher.open(this, item)) pendingExternalRefresh = true
+            return
+        }
         // 数据源口径跟网格页一致：带"全部照片"标记和当前卷/目录，查看器自己再开一条同样的分页源
         reopenedFromViewer = true
         startActivity(
@@ -252,7 +297,11 @@ class GridActivity : AppCompatActivity() {
                 folderPath = intent.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
                 allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, false),
                 position = position,
-                total = if (totalCount > 0) totalCount else adapter.itemCount,
+                total = if (totalCount > 0) {
+                    totalCount + if (viewModel.showVideos) totalVideoCount else 0
+                } else {
+                    adapter.itemCount
+                },
             ),
         )
     }
@@ -296,6 +345,16 @@ class GridActivity : AppCompatActivity() {
         return first to last
     }
 
+    /** 副标题：有视频且开关打开时是"x 张 · y 视频"，否则保持原来的"x 张" */
+    private fun subtitleText(): String {
+        val videos = if (viewModel.showVideos) totalVideoCount else 0
+        return if (videos > 0) {
+            getString(R.string.grid_subtitle_videos, totalCount, videos)
+        } else {
+            getString(R.string.grid_subtitle, totalCount)
+        }
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
@@ -304,6 +363,9 @@ class GridActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_ALL_PHOTOS = "all_photos"
         const val EXTRA_COUNT = "count"
+
+        /** P5：该目录的视频数（只用于副标题"x 张 · y 视频"，视频开关关掉时不显示） */
+        const val EXTRA_VIDEO_COUNT = "video_count"
 
         private const val PREFS_NAME = "grid_prefs"
         private const val KEY_SPAN = "span"
@@ -321,12 +383,14 @@ class GridActivity : AppCompatActivity() {
             title: String,
             allPhotos: Boolean,
             count: Int,
+            videoCount: Int = 0,
         ): Intent = Intent(context, GridActivity::class.java).apply {
             putExtra(EXTRA_VOLUME_ID, volumeId)
             putExtra(EXTRA_FOLDER_PATH, folderPath)
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_ALL_PHOTOS, allPhotos)
             putExtra(EXTRA_COUNT, count)
+            putExtra(EXTRA_VIDEO_COUNT, videoCount)
         }
     }
 }

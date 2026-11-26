@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    外部播放器要读卡上的视频，只能通过 content:// 拿。
+    root-path 覆盖 /storage/（SD 卡 / OTG U 盘都在这里），external-path 覆盖内置存储，
+    两者都只用于"把文件路径换成可授权的 URI"，App 自己不读这些路径以外的任何东西。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path
+        name="external"
+        path="." />
+    <root-path
+        name="storage"
+        path="/storage/" />
+</paths>

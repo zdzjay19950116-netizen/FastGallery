@@ -16,7 +16,8 @@ import java.nio.file.Files
  * - 扩展名初筛 + 魔数复核
  * - 递归深度上限 12，符号链接不跟随
  *
- * P2 只扫图片；视频归 P5，届时在这里补一条 isVideo 的记录即可（MediaEntry 已留字段）。
+ * P5 起图片和视频一起扫（视频归 P5 的 §17.5）：扩展名初筛分两条白名单，魔数复核后按
+ * [FormatSniffer.Kind.isVideo] 打标。卡上视频**不读时长**，避免每文件开一次解码器把扫卡拖慢。
  */
 class DirectScanner {
 
@@ -48,9 +49,12 @@ class DirectScanner {
                     val childRelative = if (relative.isEmpty()) name else "$relative/$name"
                     stack.addLast(Triple(child, childRelative, depth + 1))
                 } else {
-                    if (!FormatSniffer.looksLikeImageByName(name)) continue
+                    val namedImage = FormatSniffer.looksLikeImageByName(name)
+                    val namedVideo = !namedImage && FormatSniffer.looksLikeVideoByName(name)
+                    if (!namedImage && !namedVideo) continue
                     if (child.length() <= 0L) continue
-                    if (FormatSniffer.sniff(child) == FormatSniffer.Kind.UNKNOWN) continue
+                    val kind = FormatSniffer.sniff(child)
+                    if (kind == FormatSniffer.Kind.UNKNOWN) continue
                     result.add(
                         MediaEntry(
                             volumeId = volume.id,
@@ -59,13 +63,19 @@ class DirectScanner {
                             modified = child.lastModified() / 1000L,
                             size = child.length(),
                             mimeType = null,
+                            isVideo = kind.isVideo,
+                            durationMs = 0L, // 卡上不读时长，见类注释
                         ),
                     )
                 }
             }
         }
 
-        Lg.i("P2Perf directScan volume=${volume.id} images=${result.size} root=${volume.rootPath}")
+        val videos = result.count { it.isVideo }
+        Lg.i(
+            "P2Perf directScan volume=${volume.id} images=${result.size - videos} " +
+                "videos=$videos root=${volume.rootPath}",
+        )
         return result
     }
 

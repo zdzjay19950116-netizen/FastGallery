@@ -4,6 +4,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import com.fastgallery.local.R
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ItemMediaBinding
 import com.fastgallery.local.image.ThumbRequest
@@ -128,7 +129,14 @@ class GridAdapter(
         val requests = ArrayList<ThumbRequest>(to - from + 1)
         for (index in from..to) {
             val item = items[index]
-            requests.add(ThumbRequest(item.ref, item.modified, item.isRemovable))
+            requests.add(
+                ThumbRequest(
+                    ref = item.ref,
+                    modified = item.modified,
+                    isRemovable = item.isRemovable,
+                    isVideo = item.isVideo,
+                ),
+            )
         }
         loader.prefetch(requests, cellPx)
     }
@@ -173,13 +181,19 @@ class GridAdapter(
             binding.image.tag = item.ref
             binding.image.setImageDrawable(null)
 
-            val badge = item.badge
+            val badge = if (item.isVideo) {
+                // 卡上视频直扫不读时长（§5.5 性能预算），未知时长时退成"视频"二字
+                item.badge ?: binding.root.context.getString(R.string.video_badge)
+            } else {
+                item.badge
+            }
             if (badge == null) {
                 binding.badge.visibility = View.GONE
             } else {
                 binding.badge.text = badge
                 binding.badge.visibility = View.VISIBLE
             }
+            binding.playIcon.visibility = if (item.isVideo) View.VISIBLE else View.GONE
 
             binding.selectionScrim.visibility = if (selected) View.VISIBLE else View.GONE
             binding.selectionCheck.visibility = if (selected) View.VISIBLE else View.GONE
@@ -188,7 +202,12 @@ class GridAdapter(
 
             job = scope.launch {
                 val bitmap = loader.load(
-                    ThumbRequest(ref = item.ref, modified = item.modified, isRemovable = item.isRemovable),
+                    ThumbRequest(
+                        ref = item.ref,
+                        modified = item.modified,
+                        isRemovable = item.isRemovable,
+                        isVideo = item.isVideo,
+                    ),
                     cellPx,
                 )
                 if (binding.image.tag == item.ref && bitmap != null) {

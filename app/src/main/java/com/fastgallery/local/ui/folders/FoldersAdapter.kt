@@ -1,5 +1,6 @@
 package com.fastgallery.local.ui.folders
 
+import android.content.Context
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
@@ -80,7 +81,7 @@ class FoldersAdapter(
         fun bind(item: FolderListItem.Card) {
             val context = binding.root.context
             binding.name.text = item.title
-            binding.count.text = context.getString(R.string.folder_count, item.count)
+            binding.count.text = countText(context, item)
             binding.cover.tag = item.key
             binding.cover.setImageDrawable(null)
             binding.root.setOnClickListener { onCardClick(item) }
@@ -100,7 +101,7 @@ class FoldersAdapter(
         fun bind(item: FolderListItem.Card) {
             val context = binding.root.context
             binding.name.text = item.title
-            binding.count.text = context.getString(R.string.folder_count, item.count)
+            binding.count.text = countText(context, item)
             binding.cover.tag = item.key
             binding.cover.setImageDrawable(null)
             binding.root.setOnClickListener { onCardClick(item) }
@@ -114,6 +115,14 @@ class FoldersAdapter(
             }
         }
     }
+
+    /** P5：有视频时显示"x 张 · y 视频"，纯图片目录保持原来的"x 张" */
+    private fun countText(context: Context, item: FolderListItem.Card): String =
+        if (item.videoCount > 0) {
+            context.getString(R.string.folder_count_videos, item.count, item.videoCount)
+        } else {
+            context.getString(R.string.folder_count, item.count)
+        }
 
     companion object {
         const val TYPE_HEADER = 1

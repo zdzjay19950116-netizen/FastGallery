@@ -11,6 +11,17 @@
 
     <!-- 明确不申请 INTERNET：本 App 零联网 -->
 
+    <!--
+        Android 11+ 的包可见性：不声明的话 resolveActivity 对视频永远返回 null，
+        会误判成"没有播放器"。只声明我们真正要查的这一类 Intent，不申请 QUERY_ALL_PACKAGES。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".FastGalleryApp"
         android:allowBackup="false"
@@ -40,5 +51,19 @@
             android:exported="false"
             android:parentActivityName=".ui.grid.GridActivity"
             android:theme="@style/Theme.FastGallery.Viewer" />
+
+        <!--
+            P5：卡上的视频交给外部播放器只能走 content://（禁止 file://）。
+            这个 provider 只负责把 /storage/ 下的路径换成可授权的 URI，grantUriPermissions 由系统按次授权。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.video"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

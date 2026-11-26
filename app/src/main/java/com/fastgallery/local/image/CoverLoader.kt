@@ -71,10 +71,16 @@ class CoverLoader(context: Context) {
     }
 
     private fun decode(ref: String, target: Int): Bitmap? = try {
-        if (ref.startsWith("content://")) {
+        val decoded = if (ref.startsWith("content://")) {
             appContext.contentResolver.loadThumbnail(Uri.parse(ref), Size(target, target), null)
         } else {
             decodeFile(ref, target)
+        }
+        // 视频封面（纯视频目录的拼贴）：系统缩略图拿不到时按扩展名走抽帧
+        decoded ?: if (FormatSniffer.looksLikeVideoByName(ref)) {
+            VideoFrames.cover(appContext, ref, target)
+        } else {
+            null
         }
     } catch (oom: OutOfMemoryError) {
         Lg.e("cover decode OOM ref=$ref")

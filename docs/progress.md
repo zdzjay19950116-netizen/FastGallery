@@ -214,3 +214,46 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 1. P5 按计划书推进（原图查看是否要做、动图角标是否进网格等口径到时再定，不在 P4 预埋）。
 2. 启动器有两个 LAUNCHER 入口（`FoldersActivity` + `FormatLabActivity`），系统会弹选择框；发布前把 FormatLab 只留 debug 变体。
 3. 真机一次补齐：卡上网格 + AVIF/HEIC + 拔卡 + 查看器手感（P7 前）。
+
+## P5 视频展示 + 外部播放（2026-11-26）
+
+### 做了什么
+
+- 索引：`MediaStoreSource.queryVideos` + `MediaStorePageSource(video=true)` 接 `MediaStore.Video`（带 `DURATION`）；`DirectScanner` + `FormatSniffer` 加 mp4/m4v/mov/3gp/3g2/mkv/webm/avi/ts/m2ts（扩展名初筛 + 魔数复核：`ftyp` 家族 / EBML / `RIFF…AVI ` / TS 同步字节）
+- 目录：`FolderAggregator` 输出图片数 + 视频数，`FolderIndexEntity.videoCount` 落库；只有视频的目录默认不出卡，开关打开才出；封面优先图片，纯视频目录用视频封面
+- 网格：`GridRepository` 把图片源与视频源 k 路合并（`MergedPageSource`），视频格带播放图标 + 时长角标（`mm:ss`，≥1h 为 `h:mm:ss`，未知不标"视频"）
+- 封面：`VideoFrames`（`content://` → `ContentResolver.loadThumbnail`；卡上文件 → `MediaMetadataRetriever.getScaledFrameAtTime(1s, CLOSEST_SYNC)`，`finally` 里 release，失败返回 null）
+- 播放：`VideoLauncher`（`content://` 直通 / 卡上路径过 `FileProvider`（authority `${applicationId}.video`）/ chooser + `FLAG_GRANT_READ_URI_PERMISSION` + clipData / 无处理器 toast）；返回 `onResume` 重载当前目录并还原首个可见项
+- 查看器：视频页 = 大封面 + 中央播放按钮 + 时长角标；不参与动图解码、邻页预取、双击缩放；播放回来只重绑当前页（视频进同一条位置序列，页码才不会错位）
+- 开关：`ViewPrefs`（SharedPreferences）`showVideos` 默认开、`showVideoFolders` 默认关；网格页与文件夹页各一个可勾选溢出菜单项（P6 做设置页时挪过去）
+- 测试：JVM 36 例全过（补 `FolderAggregatorTest` 视频计数/纯视频目录封面、`FormatSnifferTest` 5 种视频魔数、`MediaPagingTest` 混排与时长短文案）；新增仪器 `VideoLauncherTest` 3 例（content 透传 / 卡上路径 → FileProvider 可读 / 根目录外拒绝）
+
+### 与计划书的偏差（P5 定版）
+
+| 偏差 | 原因 |
+|---|---|
+| 卡上视频不读时长，角标显示"视频" | 直扫万张时每文件开一次 retriever 会把扫卡拖慢几倍 |
+| 开关先用溢出菜单，不建设置页 | 设置页是 P6/P7 的事，这里只为兑现"设置可关" |
+| 卡上文件走新增的 `FileProvider` | `file://` 在 Android 7+ 直接 `FileUriExposedException`，没有别的合规路径 |
+
+### 没做什么 / 遗留
+
+- **同秒撞页**：图片与视频落在同一秒且跨集合时 `_ID` 不可比，极端情况可能漏边界一条（重复已按 ref 去重挡住），彻底修要等 P6 做删除时的二次排序
+- **真机 / SD 卡整体流程未验**：模拟器没有可移动卷，只用 `VideoLauncherTest` 兜住"路径 → content:// → 可读"这条链
+- 视频封面清晰度受系统缩略图限制（约 540×304），大屏放大偏糊，不做自解码抽帧
+- `VideoLauncherTest` 里"授权给第三方播放器"只验到 URI 与可读，跨进程 grant 的兼容性留 P7
+
+### 运行验证结果（M5 达成）
+
+- 单测：`gradlew :app:testDebugUnitTest --rerun-tasks` → 36 例，0 失败
+- API 36（最终代码）：文件夹页 `15754 张 · 9 视频` / `Camera 5012 张 · 4 视频` / `Movies`、`Trip` 纯视频目录；关"显示只有视频的文件夹"后两个目录消失、顶部变 `15754 张 · 4 视频`；网格视频格显示 `00:08 · 00:02 · 视频`；点视频 → chooser（logcat `clip={video/mp4 {U(content)}}`）→ Photos；禁用 Photos 后点视频 → toast「没有可用的视频播放器…」；返回 `P3Perf gridFirstPage ms=374` 且位置不变；菜单关"显示视频"后视频消失、副标题回 `5012 张`；查看器 `3 / 5016` 视频页 = 封面 + 播放按钮 + `00:08`
+- API 33：`Camera 0 张 · 1 视频` 纯视频目录、单视频格（`播放视频` + `视频`）、点开进 chooser → Photos 播放、返回 `P3Perf gridFirstPage ms=27`
+- API 30：同批次截图在 `docs/screen/p5-api30-*.png`
+- logcat 无 FATAL / OOM / ANR
+
+明细见 `docs/P5-视频报告.md`，截图 `docs/screen/p5-*.png|jpg`。
+
+### 下一步
+
+1. P6 删除闭环：长按多选 → `MediaStore.createDeleteRequest`（Android 11+）/ 卡上直删 → 删完刷新当前目录与文件夹计数；视频与图片同一套。
+2. 两个视频开关在 P6 设置页落地后，从溢出菜单挪进设置页。
