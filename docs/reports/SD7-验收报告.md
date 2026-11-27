@@ -90,7 +90,7 @@ PSS 比 SD6 多 17MB：`mini_thumb` 存量 1.27MB + 6MB `miniCache` + DB 文件 
 
 ## 6. 证据
 
-- 验收原始日志：`F:\AndroidDev\logs\sd7b\`（最终包）——`first-run1.txt`、`cold-run1..3.txt`、`incr-run1.txt`、`idx-run1..2.txt`、`all-run1..2.txt`、`scroll-run1..2.txt`、`mem-run1..3.txt`、`summary.txt`；另 `F:\AndroidDev\logs\sd7c\`、`F:\AndroidDev\logs\sd7d\` 两批滚动样本（掉帧 5 例合计）
-- 深色 + 字体 1.3 截图：`F:\AndroidDev\logs\sd7b\ui-dark-font1.3-grid.png`、`ui-dark-font1.3-viewer.png`
+- 验收原始日志：`（本地日志目录）\sd7b\`（最终包）——`first-run1.txt`、`cold-run1..3.txt`、`incr-run1.txt`、`idx-run1..2.txt`、`all-run1..2.txt`、`scroll-run1..2.txt`、`mem-run1..3.txt`、`summary.txt`；另 `（本地日志目录）\sd7c\`、`（本地日志目录）\sd7d\` 两批滚动样本（掉帧 5 例合计）
+- 深色 + 字体 1.3 截图：`（本地日志目录）\sd7b\ui-dark-font1.3-grid.png`、`ui-dark-font1.3-viewer.png`
 - 采集脚本：`scripts\sd7-accept.ps1`（7 场景；本轮修了 `find` 口径、`all`/`mem` 的"列表记住滚动位置→先 force-stop 回顶"）
-- 包体：`F:\AndroidDev\deliverables\0.12.0-sd\FastGallery-0.12.0-sd-universal.apk`（28,614,028B / SHA-256 `DDB8E64C…BCF824`）、`FastGallery-0.12.0-sd-arm64.apk`（16,245,377B / SHA-256 `08780702…511ECB`），universal 已装机，`dumpsys` 确认 `versionCode=15`、`versionName=0.12.0-sd`
+- 包体：`（本地开发机）\deliverables\0.12.0-sd\FastGallery-0.12.0-sd-universal.apk`（28,614,028B / SHA-256 `DDB8E64C…BCF824`）、`FastGallery-0.12.0-sd-arm64.apk`（16,245,377B / SHA-256 `08780702…511ECB`），universal 已装机，`dumpsys` 确认 `versionCode=15`、`versionName=0.12.0-sd`

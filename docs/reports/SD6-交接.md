@@ -27,7 +27,7 @@
 1. **SD7 只做 `MiniThumb`（DB 里的 96px 缩略图 blob）+ 出包**，按计划书 §4.7。封面这条链路已经够用，别再往里加东西；`MiniThumb` 若要复用到文件夹页，**必须走新键**（`m#` 前缀），否则和现在的 323px 四宫格互相污染。
 2. **DB 版本**：本轮没改任何表（`dir_index` / `media_index` 原样）。SD7 加列时记得 SD2 §9 的"表形状约束"与 SD3 的"只做四件事"。
 3. **`pm clear` 可以正常用**（`pm clear --cache-only` 才会卡死 adb）。清完要补 `appops set com.fastgallery.local MANAGE_EXTERNAL_STORAGE allow` + 两条 `READ_MEDIA_*`，否则进不了目录页。清完首扫 ≈ 35s（1512 目录 / 40403 张），期间 `folders.publish` 每 0.6s 一帧。
-4. **A/B 基线怎么造**：`git worktree add F:\AndroidDev\tmp\fg-sd5 sd5-thumb`，把 `local.properties` / `keystore.properties` 拷进去再 `assembleRelease`，同签名可直接 `install -r`。本轮就是这么比的（SD5 0.48/0.30% vs SD6 0.22/0.33/0.35%）。
+4. **A/B 基线怎么造**：`git worktree add （本地开发机）\tmp\fg-sd5 sd5-thumb`，把 `local.properties` / `keystore.properties` 拷进去再 `assembleRelease`，同签名可直接 `install -r`。本轮就是这么比的（SD5 0.48/0.30% vs SD6 0.22/0.33/0.35%）。
 5. **`cover.stats` 只在 `onDestroy` 打**。release 无 root，`cache/covers` 删不掉也 `run-as` 不了；要读统计就**转一次屏**（`settings put system user_rotation 0/1`）触发重建，比按 BACK 靠谱（BACK 在这台机上有时不 finish）。
 6. `setprop log.tag.FastGalleryPerf INFO` 是**进程级生效**：改完 prop 必须 `am force-stop` 后重开，已经在跑的进程照样静默（本轮踩过，白等一轮）。
 7. 设备还留着 `svc power stayon true` / `screen_off_timeout=1800000` / `accelerometer_rotation=0`；卡 `/storage/8348-141F` 里有 `SD5/SD5C..SD5G`（12MP × 60）与 `FGSD`（1500 目录）两份语料，别删，SD7 的 `MiniThumb` 还要用它们量。

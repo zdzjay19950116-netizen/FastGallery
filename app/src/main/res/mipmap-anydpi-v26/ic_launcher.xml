@@ -3,7 +3,7 @@
   R3 启动图标（B 版小狐狸，负形徽章）：
   背景 = 纯亚麻米白；前景 = 432×432 WebP，狐狸整体收在中央 66/108 安全区内，
   所以 OriginOS 把图标裁成圆形 / 方圆时，耳朵与四角都不会被切掉。
-  前景图由 F:\AndroidDev\logs\r3\make_icon.py 从原稿缩放而来，不手工改图。
+  前景图由原稿等比缩放而来，不手工改图；换图请保持 432×432 与中央安全区。
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />

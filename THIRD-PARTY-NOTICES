@@ -1,0 +1,90 @@
+FastGallery 第三方组件与许可说明
+=================================
+
+本仓库（含其发布的 APK）以 GNU GPL v3.0 发布，见 LICENSE。以下第三方组件各自保留其原始许可，
+本文件用于说明它们的来源与义务。完整对应源码 = 本仓库 + 按 gradle/libs.versions.toml 还原依赖
+（版本全部锁定，可复现构建）。
+
+
+一、运行时依赖（打进 APK）
+--------------------------
+
+AndroidX（core-ktx 1.16.0 / appcompat 1.7.1 / activity 1.10.1 / constraintlayout 2.2.2 /
+recyclerview 1.4.0 / lifecycle-runtime-ktx 2.9.4）
+  Apache License 2.0
+  https://cs.android.com/androidx/platform/frameworks/support
+
+Material Components for Android 1.13.0
+  Apache License 2.0
+  https://github.com/material-components/material-components-android
+
+Room 2.7.2
+  Apache License 2.0
+  https://developer.android.com/jetpack/androidx/releases/room
+
+Kotlin Standard Library / kotlinx-coroutines 1.10.2
+  Apache License 2.0
+  https://github.com/JetBrains/kotlin
+
+Coil 3.4.0（coil / coil-gif）
+  Apache License 2.0
+  https://github.com/coil-kt/coil
+
+APNG4Android 3.0.5（apng / awebp / gif / frameanimation）
+  Apache License 2.0
+  https://github.com/penfeizhou/APNG4Android
+  说明：APNG4Android 随包提供 libanimation-decoder-gif.so 等原生产物，其内部许可与版权
+  声明以上游仓库为准。
+
+avif-coder 2.2.1（io.github.awxkee:avif-coder / avif-coder-coil）
+  Apache License 2.0 + BSD 3-Clause
+  https://github.com/awxkee/avif-coder
+  说明：该 AAR 自带下列原生库，它们不是 avif-coder 的项目许可覆盖范围，各有独立许可：
+
+    libaom           BSD 2-Clause + AOM Patent License
+                     https://aomedia.googlesource.com/aom
+    libdav1d         BSD 2-Clause
+                     https://code.videolan.org/videolan/dav1d
+    libheif          GNU LGPL v3.0（或更新版本）
+                     https://github.com/strukturag/libheif
+    libde265         GNU LGPL v3.0（或更新版本）
+                     https://github.com/strukturag/libde265
+    libx265          GNU GPL v2.0 或更新版本；另有商业许可可选
+                     https://bitbucket.org/multicoreware/x265_git
+    libcoder.so      avif-coder 自有产物（Apache License 2.0 / BSD 3-Clause）
+
+
+二、仅构建期依赖（不进入 APK）
+------------------------------
+
+Android Gradle Plugin 8.13.2       Apache License 2.0
+Kotlin Gradle Plugin 2.2.21        Apache License 2.0
+KSP 2.2.21-2.0.5                   Apache License 2.0
+JUnit 4.13.2                       Eclipse Public License 1.0
+androidx.test（core / runner / ext-junit）  Apache License 2.0
+
+
+三、为什么整体选 GPL-3.0
+------------------------
+
+APK 里的 libx265 以 GPL-2.0-or-later 分发（不申请商业许可时），其要求是"分发二进制就要
+一并提供完整源码"。把本仓库整体以 GPL-3.0 发布，正好满足这一义务：任何人都能拿到与
+APK 对应的全部源码并自行重建；libheif / libde265 的 LGPL 义务在 GPL 组合同样得到满足。
+
+如果将来要去掉这层约束（例如改用 MIT / Apache-2.0 发布），必须先做掉 libx265：
+要么只发布源码不发布 APK、要么购买 x265 商业许可、要么换成不含 x265 的解码依赖
+（avif-coder 3.0.0 的 jni 只剩 libcoder.so 与 libdav1d.so，可作候选，需自行验证 HEIC 等格式）。
+
+
+四、图片来源
+------------
+
+docs/screen 下的截图均为本项目在模拟器/真机上运行时的界面截图，照片内容为合成的测试图
+（彩色条纹、FRAME 序号等），不含任何真实个人照片。应用图标（小狐狸）为本项目自制。
+
+
+五、重新构建
+------------
+
+参见 README「构建」一节。构建不需要任何私有密钥或凭据；release 包默认未签名，
+自己签名请见 README「签名」一节。

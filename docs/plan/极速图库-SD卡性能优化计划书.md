@@ -4,7 +4,7 @@
 > 每轮 AI 必须先输出"新建/修改文件清单 + 每条一句话"，等你说"可以"再动代码；做完构建通过、真机自测、更新 `docs/progress.md` 并写交接单，然后**明确停下**。
 > 禁止一轮里顺手做下一轮的事——这七轮有严格先后依赖。
 
-> **基线**：工程 `F:\AndroidDev\projects\FastGallery`，当前 `0.11.0-r4` / versionCode 13 / tag `r4-polish`。
+> **基线**：工程 仓库根目录，当前 `0.11.0-r4` / versionCode 13 / tag `r4-polish`。
 > **测试机**：Lenovo TB128FU，Android 13（SDK 33），SD 卡 `public:179,1` → `/storage/8348-141F`，单测 53 例全绿。
 > **不在范围**：包体压缩、P7 遗留的真机矩阵、新功能、依赖升级、UI 改版。
 
@@ -163,7 +163,7 @@
 每轮的固定口令（写进每次会话开头）：
 
 ```
-【项目】狐图快看 FastGallery，F:\AndroidDev\projects\FastGallery
+【项目】狐图快看 FastGallery，（仓库根目录）
 【本轮范围】只做 SD{n}，见 docs/plan/极速图库-SD卡性能优化计划书.md §4.n
 【第一步】先读该节 + 列"新建/修改文件清单（每条一句话）"，等我回复"可以"再动代码
 【收尾】构建通过 → 单测全绿 → 真机按验收表自测 → 更新 docs/progress.md → 写 docs/reports/SD{n}交接.md → 说"本轮结束，停止"
@@ -471,10 +471,10 @@ LIMIT :limit
 卡已连：`/storage/8348-141F`。**缩小版**先跑（1500 目录 × 8 张 = 1.2 万文件，约 6–7 分钟）：
 
 ```powershell
-$adb='F:\AndroidDev\sdk\platform-tools\adb.exe'; $root='/storage/8348-141F/DCIM/FGSD'
+$adb='Android SDK\platform-tools\adb.exe'; $root='/storage/8348-141F/DCIM/FGSD'
 & $adb shell "mkdir -p $root"
-& $adb push F:\AndroidDev\testdata\base.jpg "$root/seed.jpg"
-& $adb push F:\AndroidDev\testdata\format-samples\anim_webp.webp "$root/seed.webp"
+& $adb push （本地测试素材）\base.jpg "$root/seed.jpg"
+& $adb push （本地测试素材）\format-samples\anim_webp.webp "$root/seed.webp"
 # 分 3 批跑，每批 500 个目录，避免单条命令超时
 & $adb shell "cd $root && for d in `$(seq -w 1 500); do mkdir -p F`$d; for f in `$(seq -w 1 8); do cp seed.jpg F`$d/`$f.jpg; done; done"
 ```
@@ -489,13 +489,13 @@ $adb='F:\AndroidDev\sdk\platform-tools\adb.exe'; $root='/storage/8348-141F/DCIM/
 ### 6.2 采集
 
 ```powershell
-$adb='F:\AndroidDev\sdk\platform-tools\adb.exe'
+$adb='Android SDK\platform-tools\adb.exe'
 & $adb shell setprop log.tag.FastGalleryPerf INFO        # 打开 release 包打点
 & $adb shell am force-stop com.fastgallery.local
 & $adb logcat -c
 & $adb shell am start -W -n com.fastgallery.local/.ui.folders.FoldersActivity
 Start-Sleep -Seconds 60
-& $adb logcat -d -v time | Select-String 'FastGalleryPerf' > F:\AndroidDev\logs\sd-perf.txt
+& $adb logcat -d -v time | Select-String 'FastGalleryPerf' > （本地日志目录）\sd-perf.txt
 ```
 
 滚动/进目录的采样按 R5 的老办法：先截图记录手势，再 `dumpsys gfxinfo` 取 janky；**同手势 A/B、不预热**（R6 的坑 1）。

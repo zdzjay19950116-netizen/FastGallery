@@ -3,7 +3,7 @@
 > 写于 2026-11-27。本轮只做 SD1：加埋点、建语料、采基线。**没有改扫描算法、没有改缩略图、没有改封面并发、没有改 UI。**
 > 打点包 `0.11.1-sd1perf` / `versionCode 14`，27.19 MB，SHA-256 `F7952F75F7DE9DC648F2B413FB973DF1C12FF6231AACC0853C6D55810E210D19`。
 > 单测：`suite=8 / cases=53 / failed=0`。
-> 原始证据全部在 `F:\AndroidDev\logs\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`。
+> 原始证据全部在 `（本地日志目录）\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`。
 
 ## 0. 一句话结论
 
@@ -20,7 +20,7 @@
 | 卡 | `public:179,1` → `/storage/8348-141F`（119G，exFAT/FUSE） |
 | 语料 | `/DCIM/FGSD/F0001..F1500`（各 20 张）+ `NM01..NM30`（`.nomedia`）+ `DEEP1..DEEP3/l1..l4` + `/DCIM/FGBIG/BIG10K`（10,000 张）+ `/Movies/FGSD_Video/V01,V02`（各 10 个最小 mp4）+ `/Android/data/com.x/`（应被挡） |
 | 规模核对 | `entries=40,035`（40,015 图 + 20 视频）、`folders=1,506`；展示层 `folders=1,504 / images=40,015 / videos=0` |
-| 语料脚本 | `F:\AndroidDev\testdata\sd1\sd1_corpus.sh`（设备上 `/data/local/tmp/sd1/`），整套约 46 分钟 |
+| 语料脚本 | `（本地测试素材）\sd1\sd1_corpus.sh`（设备上 `/data/local/tmp/sd1/`），整套约 46 分钟 |
 
 ## 2. 12+1 个打点落点
 
@@ -105,7 +105,7 @@
 ## 6. 复现命令
 
 ```powershell
-$adb = 'F:\AndroidDev\sdk\platform-tools\adb.exe'
+$adb = 'Android SDK\platform-tools\adb.exe'
 & $adb shell setprop log.tag.FastGalleryPerf INFO
 
 # s1：清数据后首扫（会掉权限，脚本里有重新授权）
@@ -116,7 +116,7 @@ $adb = 'F:\AndroidDev\sdk\platform-tools\adb.exe'
 & $adb shell am start -W -n com.fastgallery.local/.ui.folders.FoldersActivity
 & $adb logcat -d -v time | Select-String 'FastGalleryPerf'
 
-# 其余场景：scripts\sd1-baseline.ps1 -Scenario 's34,s5,s6,s7' -Runs 3 -OutDir F:\AndroidDev\logs\sd1
+# 其余场景：scripts\sd1-baseline.ps1 -Scenario 's34,s5,s6,s7' -Runs 3 -OutDir （本地日志目录）\sd1
 ```
 
 注意：
@@ -125,7 +125,7 @@ $adb = 'F:\AndroidDev\sdk\platform-tools\adb.exe'
 - s5 滑动必须在"首扫落定 + 静置 150s 之后"做，否则手势会被 InputDispatcher 整段丢弃（实测 0 帧）。
 - `screencap`/`uiautomator dump` 写到 `/sdcard` 会被 MediaStore 收成"内置卷 1 张图"，污染 `volumes`/总数，用完必须删掉并重扫内置卷。
 
-## 7. 证据索引（`F:\AndroidDev\logs\sd1\`）
+## 7. 证据索引（`（本地日志目录）\sd1\`）
 
 | 文件 | 内容 |
 |---|---|

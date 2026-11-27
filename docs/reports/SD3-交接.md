@@ -113,20 +113,20 @@
 ## 7. 复现命令
 
 ```powershell
-cd F:\AndroidDev\projects\FastGallery
-$env:JAVA_HOME='F:\AndroidDev\tools\jdk-17'
+cd （仓库根目录）
+$env:JAVA_HOME='JDK 17'
 
 # 单测（85 例）
 cmd /c "gradlew.bat :app:testDebugUnitTest"
 # 打包 + 装机
 cmd /c "gradlew.bat :app:assembleRelease"
-F:\AndroidDev\sdk\platform-tools\adb.exe install -r app\build\outputs\apk\release\app-release.apk
+Android SDK\platform-tools\adb.exe install -r app\build\outputs\apk\release\app-release.apk
 
 # 打点开关（release 必须开，否则 Perf 不输出）
-F:\AndroidDev\sdk\platform-tools\adb.exe shell setprop log.tag.FastGalleryPerf INFO
+Android SDK\platform-tools\adb.exe shell setprop log.tag.FastGalleryPerf INFO
 
 # SD3 取证（idx / all / fast 三个场景各 N 次）
-.\scripts\sd3-evidence.ps1 -Runs 2 -OutDir F:\AndroidDev\logs\sd3
+.\scripts\sd3-evidence.ps1 -Runs 2 -OutDir （本地日志目录）\sd3
 ```
 
 判读口径：
@@ -138,7 +138,7 @@ F:\AndroidDev\sdk\platform-tools\adb.exe shell setprop log.tag.FastGalleryPerf I
 - `scan.total ... fast=true reused=true` → 整卷跳过，`entries=0 quick=0` 表示连文件行都没读；
 - `index.delete refs=N volumes=M` → 删除同步打到了索引。
 
-证据目录：`F:\AndroidDev\logs\sd3\`（`idx-run1/2.txt`、`all-run1/2.txt`、`fast-run1/2.txt`）。
+证据目录：`（本地日志目录）\sd3\`（`idx-run1/2.txt`、`all-run1/2.txt`、`fast-run1/2.txt`）。
 
 ## 8. 交付状态
 

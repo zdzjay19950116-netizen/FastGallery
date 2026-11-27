@@ -17,7 +17,7 @@
 | WebP | WEBP q90，9,078 字节，透明底 |
 | 标题栏徽标 | `drawable/ic_fox.xml`，evenOdd 挖空生成（圆角方外轮廓 + 两耳 + 厚度按 sin 幂函数渐变、两端收细的尾部扇环） |
 
-生成脚本留在 `F:\AndroidDev\logs\r3\make_icon.py`（含 132px 安全区断言）与 `make_fox_vector.py`。
+生成脚本留在 `（本地日志目录）\r3\make_icon.py`（含 132px 安全区断言）与 `make_fox_vector.py`。
 
 ## 2. 色板
 
@@ -79,7 +79,7 @@
 | `FastGallery-0.10.0-r3-arm64.apk` | 16,143,393 B | 12 | `arm64-v8a` | `499D76C6A68396C10492645DCBE31C640DDC0A4FC8D1FDBFF229595D8CE70E66` |
 | `FastGallery-0.10.0-r3-universal.apk` | 28,512,044 B | 12 | `arm64-v8a` + `armeabi-v7a` | `BB73038E148A898E37DD1397F6B9C8B32353C2C25AE8705EE2B231DD64BCC308` |
 
-目录：`F:\AndroidDev\deliverables\0.10.0-r3\`。两包同一 keystore 签名，`install -r` 覆盖升级 `versionCode 11 → 12` 已验证；universal 包也在真机装过一遍并冷启动 187ms。
+目录：`（本地开发机）\deliverables\0.10.0-r3\`。两包同一 keystore 签名，`install -r` 覆盖升级 `versionCode 11 → 12` 已验证；universal 包也在真机装过一遍并冷启动 187ms。
 
 ## 7. 与计划书的偏离（两处，都在 §5.3 允许范围）
 

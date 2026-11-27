@@ -3,7 +3,7 @@
 > 对应计划：`docs/plan/极速图库-SD卡性能优化计划书.md` §4.2（SD2）
 > 基线：`docs/reports/SD1-基线.md`；上文：`docs/reports/SD1交接.md`
 > 测包：`app-release.apk` 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，vc 14 / 0.11.2-sd2fast
-> 证据：`F:\AndroidDev\logs\sd2\`
+> 证据：`（本地日志目录）\sd2\`
 
 ---
 
@@ -96,8 +96,8 @@
 ## 7. 复现命令
 
 ```powershell
-cd F:\AndroidDev\projects\FastGallery
-.\scripts\sd1-baseline.ps1 -Scenario s1,s2,s34,s6,s7 -Runs 3 -OutDir F:\AndroidDev\logs\sd2
+cd （仓库根目录）
+.\scripts\sd1-baseline.ps1 -Scenario s1,s2,s34,s6,s7 -Runs 3 -OutDir （本地日志目录）\sd2
 ```
 
 （日志里关注：`scan.quick` 行数（本机恒为 0，是"快源空转"的指纹）、`scan.gate waitMs`（串行证据）、`grid.cardScan hit=true`（复用证据）、`scan.merge quick/direct/merged`（去重等式）。）

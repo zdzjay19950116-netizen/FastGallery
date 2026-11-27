@@ -84,4 +84,4 @@ FGSD 1500 目录那一段：`system=2 exif=0 imageDecoder=197 bitmapFactory=0 vi
 
 ## 6. 证据
 
-`F:\AndroidDev\logs\sd6\`：`cold1`（首启）、`scroll1/stop300/fill/fill2/fill3/fill4`（停手补齐的迭代）、`coldclear/coldfill`（`pm clear` 后冷盘）、`warm2/warm3`（二次启动）、`paths`（路径分布 + 10bit AVIF 修复前后）、`sd6-run1/2`、`sd6final-*`、`sd6-v2-*`（A/B 三例）、`sd5base-*`（基线两例）。基线包由 `git worktree` 从 tag `sd5-thumb` 单独构建，A/B 用同一个 `scripts/sd6-gfx.ps1`。
+`（本地日志目录）\sd6\`：`cold1`（首启）、`scroll1/stop300/fill/fill2/fill3/fill4`（停手补齐的迭代）、`coldclear/coldfill`（`pm clear` 后冷盘）、`warm2/warm3`（二次启动）、`paths`（路径分布 + 10bit AVIF 修复前后）、`sd6-run1/2`、`sd6final-*`、`sd6-v2-*`（A/B 三例）、`sd5base-*`（基线两例）。基线包由 `git worktree` 从 tag `sd5-thumb` 单独构建，A/B 用同一个 `scripts/sd6-gfx.ps1`。

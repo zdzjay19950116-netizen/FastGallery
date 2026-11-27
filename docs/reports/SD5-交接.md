@@ -3,7 +3,7 @@
 - 版本：`0.11.5-sd5thumb` / versionCode 14
 - APK SHA-256：`200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC443ADB29`（27.4 MB，已装机）
 - 单测：**90 例 / 0 失败**（新增 `ThumbPhaseTest` 5 例）
-- 证据：`F:\AndroidDev\logs\sd5j_cold\`（冷 L2）、`sd5j_warm\`（热 L2）、`sd5j_fmt\`（9 类格式，含截图）
+- 证据：`（本地日志目录）\sd5j_cold\`（冷 L2）、`sd5j_warm\`（热 L2）、`sd5j_fmt\`（9 类格式，含截图）
 - 设备：Lenovo TB128FU / Android 13 / 2000×1200 横屏 / 4 列 → `cellPx=498`，首屏可见 **8 格**
 
 ## 一、四条解码路径的命中率（SD5 语料：60 张 12MP + APP1 内嵌缩略图 240×320）

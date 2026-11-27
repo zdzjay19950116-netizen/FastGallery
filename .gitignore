@@ -11,5 +11,10 @@ captures/
 keystore.properties
 .DS_Store
 
+# 构建产物与交付包：体积大、且可由源码重建，不进版本库
+*.apk
+*.aab
+deliverables/
+
 hs_err_pid*.log
 replay_pid*.log

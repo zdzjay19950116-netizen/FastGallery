@@ -45,7 +45,7 @@
 ```
 
 核对数字：`entries=40,035`（40,015 图 + 20 视频）、`folders=1,506`、展示层 `folders=1,504 / images=40,015 / videos=0`。
-语料脚本 `F:\AndroidDev\testdata\sd1\sd1_corpus.sh`（设备上 `/data/local/tmp/sd1/sd1_corpus.sh`），模板在 `F:\AndroidDev\testdata\sd1\{tpl20,tpl5,clip.mp4}`。
+语料脚本 `（本地测试素材）\sd1\sd1_corpus.sh`（设备上 `/data/local/tmp/sd1/sd1_corpus.sh`），模板在 `（本地测试素材）\sd1\{tpl20,tpl5,clip.mp4}`。
 
 **要清语料**：`rm -rf /storage/8348-141F/DCIM/FGSD /storage/8348-141F/DCIM/FGBIG /storage/8348-141F/Movies/FGSD_Video`，然后 `content call --uri content://media` 让系统重扫（App 侧再点一次刷新）。
 
@@ -91,12 +91,12 @@ SD2「卡卷快源：先出目录，再后台补齐」要解决的三个事实�
 ## 6. 复测流程（5 条命令）
 
 ```powershell
-cd F:\AndroidDev\projects\FastGallery
+cd （仓库根目录）
 .\gradlew.bat :app:testDebugUnitTest        # 先确认 53 例绿
 .\gradlew.bat :app:assembleRelease          # 出包
-& 'F:\AndroidDev\sdk\platform-tools\adb.exe' install -r app\build\outputs\apk\release\app-release.apk
-& 'F:\AndroidDev\sdk\platform-tools\adb.exe' shell setprop log.tag.FastGalleryPerf INFO
-.\scripts\sd1-baseline.ps1 -Scenario 's34,s5,s6,s7' -Runs 3 -OutDir F:\AndroidDev\logs\sd2
+& 'Android SDK\platform-tools\adb.exe' install -r app\build\outputs\apk\release\app-release.apk
+& 'Android SDK\platform-tools\adb.exe' shell setprop log.tag.FastGalleryPerf INFO
+.\scripts\sd1-baseline.ps1 -Scenario 's34,s5,s6,s7' -Runs 3 -OutDir （本地日志目录）\sd2
 ```
 
 （脚本对 SD2 也适用：它是"关掉打点时零成本"的埋点，改完只要数字变好，点还在。）

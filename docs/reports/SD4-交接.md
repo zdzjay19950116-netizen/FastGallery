@@ -139,10 +139,10 @@ SD1 的 s5 是"150 s 静置 + 40 次单向快滑（220 ms 手势 + 350 ms 间隔
 
 ```powershell
 # 设备：Lenovo TB128FU / Android 13 / SD 卡 public:179,1 → /storage/8348-141F
-cd F:\AndroidDev\projects\FastGallery
+cd （仓库根目录）
 
 # 单测
-$env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"; cmd /c "gradlew.bat :app:testDebugUnitTest"
+$env:JAVA_HOME="JDK 17"; cmd /c "gradlew.bat :app:testDebugUnitTest"
 
 # 首扫（会清数据，慢，见 §5.1）
 .\scripts\sd1-baseline.ps1 -Scenario s1 -Runs 1
@@ -159,7 +159,7 @@ $env:JAVA_HOME="F:\AndroidDev\tools\jdk-17"; cmd /c "gradlew.bat :app:testDebugU
 - `scan.index ... dirs=1 rows=121` → 只写回 1 个目录；
 - `CardIo.peak inFlight=` → 峰值并发（≤4）。
 
-证据目录：`F:\AndroidDev\logs\sd1\`（`s9-run1/2.txt`、`s10-run1/2.txt` 是 §1 那两组数字的原始日志）。
+证据目录：`（本地日志目录）\sd1\`（`s9-run1/2.txt`、`s10-run1/2.txt` 是 §1 那两组数字的原始日志）。
 
 ## 9. 交付状态
 

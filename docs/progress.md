@@ -8,17 +8,17 @@
 
 ### 做了什么
 
-- 开发环境部署到 `F:\AndroidDev`（便携式，不污染系统）：
-  - JDK 17：`F:\AndroidDev\tools\jdk-17`（Microsoft OpenJDK 17.0.21.1）
-  - Gradle 8.14.3：`F:\AndroidDev\tools\gradle-8.14.3`（wrapper 的 distributionUrl 已改为腾讯镜像，GitHub 直连不通）
-  - Android SDK：`F:\AndroidDev\sdk`（platform-tools 37.0.3、platforms;android-36、build-tools;36.0.0、emulator、system-images;android-36;google_apis;x86_64）
-- 工程：`F:\AndroidDev\projects\FastGallery`，单 module，包名 `com.fastgallery.local`
+- 开发环境部署到 本地开发机（便携式，不污染系统）：
+  - JDK 17：Microsoft OpenJDK 17.0.21.1
+  - Gradle 8.14.3：wrapper 的 distributionUrl 已改为腾讯镜像，GitHub 直连不通
+  - Android SDK：platform-tools 37.0.3、platforms;android-36、build-tools;36.0.0、emulator、system-images;android-36;google_apis;x86_64
+- 工程：仓库根目录，单 module，包名 `com.fastgallery.local`
 - 骨架内容：
   - `FastGalleryApp`（实现 `SingletonImageLoader.Factory`，全局唯一 ImageLoader）
   - `image/FastImageLoader.kt`（解码器注册顺序写死：AnimatedAvifDecoder → HeifDecoder → GifDecoder → AnimatedImageDecoder）
   - `src/debug/formatlab/FormatLabActivity.kt`（仅 debug 的格式验证页，6 个样本，动图可点暂停/继续）
   - `src/main/AndroidManifest.xml`：**没有 INTERNET 权限**，读取权限按 API 30/33/34 分档，另有 `MANAGE_EXTERNAL_STORAGE`（P6 才用）
-- 样图：`F:\AndroidDev\testdata\format-samples`（同一份拷进 `app/src/debug/assets/samples`）
+- 样图：`（本地测试素材）\format-samples`（同一份拷进 `app/src/debug/assets/samples`）
   - `static_avif.avif`（720×540，1 帧）
   - `static_avif_10bpc.avif`（1204×800，10bit，取自真实样本，专门压 libheif 高位深路径）
   - `anim_webp.webp`（480×360，24 帧）
@@ -99,7 +99,7 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 - 增量：加 1 张 → `upsert=1`、总数 32；删掉整个 Screenshots → `delete=1`、目录消失；回前台无刷新（轻量校验生效）
 - 1 万张 / 103 文件夹：MediaStore 聚合 265ms；后台全量写库 1.0s；缓存读 32–43ms；首屏 434–484ms；PSS 83MB
 
-明细见 `docs/P2-索引与文件夹页报告.md`，截图 `docs/screen/p2-api36-folders.png`。
+明细见 `docs/P2-索引与文件夹页报告.md`，截图 `docs/screen/p2-api36-folders.jpg`。
 
 ### 下一步
 
@@ -209,7 +209,7 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 - 返回网格：滚动位置与偏移完全一致，缩略图立即显示（前后截图差异 0.2%）
 - logcat 无 FATAL / OOM / ANR
 
-明细见 `docs/P4-查看器报告.md`，截图 `docs/screen/p4-api36-*.png`。
+明细见 `docs/P4-查看器报告.md`，截图 `docs/screen/p4-api36-*.jpg`。
 
 ### 下一步
 
@@ -250,10 +250,10 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 - 单测：`gradlew :app:testDebugUnitTest --rerun-tasks` → 36 例，0 失败
 - API 36（最终代码）：文件夹页 `15754 张 · 9 视频` / `Camera 5012 张 · 4 视频` / `Movies`、`Trip` 纯视频目录；关"显示只有视频的文件夹"后两个目录消失、顶部变 `15754 张 · 4 视频`；网格视频格显示 `00:08 · 00:02 · 视频`；点视频 → chooser（logcat `clip={video/mp4 {U(content)}}`）→ Photos；禁用 Photos 后点视频 → toast「没有可用的视频播放器…」；返回 `P3Perf gridFirstPage ms=374` 且位置不变；菜单关"显示视频"后视频消失、副标题回 `5012 张`；查看器 `3 / 5016` 视频页 = 封面 + 播放按钮 + `00:08`
 - API 33：`Camera 0 张 · 1 视频` 纯视频目录、单视频格（`播放视频` + `视频`）、点开进 chooser → Photos 播放、返回 `P3Perf gridFirstPage ms=27`
-- API 30：同批次截图在 `docs/screen/p5-api30-*.png`
+- API 30：同批次截图在 `docs/screen/p5-api30-*.jpg`
 - logcat 无 FATAL / OOM / ANR
 
-明细见 `docs/P5-视频报告.md`，截图 `docs/screen/p5-*.png|jpg`。
+明细见 `docs/P5-视频报告.md`，截图 `docs/screen/p5-*.jpg|jpg`。
 
 ### SD 卡（可移动卷）补验（2026-11-26）
 
@@ -310,7 +310,7 @@ API 30 / 33 / 36 三台 AVD 上，6 个样本全部解码成功，三类动图�
 
 只读卡 / 拔卡删除只走了代码分支未构造实测；回收站 7 天过期只验逻辑；跨卷恢复未验；P5 两个视频开关仍留溢出菜单（P7 搬）。
 
-明细见 `docs/P6-删除与权限报告.md`，截图 `docs/screen/p6-*.png|jpg`。
+明细见 `docs/P6-删除与权限报告.md`，截图 `docs/screen/p6-*.jpg|jpg`。
 
 ### 下一步
 
@@ -461,7 +461,7 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 | ABI | 默认 `arm64-v8a + armeabi-v7a`（通用包 28.47MB）；`-PfgAbi=arm64` 出小包（16.10MB）；`-PfgAbi=x86` 只给模拟器验 R8 |
 | 版本 | `versionCode 8` / `versionName 0.8.0-p8` |
 | 文档 | 新增 `README.md`、`docs/架构说明.md`、`docs/测试报告.md`、`docs/P8-交付报告.md`；证据图 6 张进 `docs/screen/p8-*` |
-| 产物 | `F:\AndroidDev\deliverables\0.8.0-p8\`：universal 28,466,087B（sha256 `0f949e96…54a5`）、arm64 16,097,436B（sha256 `0b743e2d…d7a1`） |
+| 产物 | `（本地开发机）\deliverables\0.8.0-p8\`：universal 28,466,087B（sha256 `0f949e96…54a5`）、arm64 16,097,436B（sha256 `0b743e2d…d7a1`） |
 
 ### 实测
 
@@ -481,7 +481,7 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 
 ### 下一步
 
-1. 生成 `F:\AndroidDev\keystore\fastgallery.jks` + 填 `keystore.properties` → 出正式签名包 → 回填 SHA-256（**keystore 务必备份两份**）
+1. 生成 `（签名文件，不随库发布）\fastgallery.jks` + 填 `keystore.properties` → 出正式签名包 → 回填 SHA-256（**keystore 务必备份两份**）
 2. 插一台 Android 12–16 真机，按 `docs/P7交接.md` §3 清 R-01~R-07 与四个性能数字
 3. 若确实要小包：另开一轮做 decoder-only 方案（P9），必须重验 9 格式
 ---
@@ -495,23 +495,23 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 
 | 项 | 落地 |
 |---|---|
-| keystore | `F:\AndroidDev\keystore\fastgallery.jks`（PKCS12 / RSA 2048 / alias `fastgallery` / 36500 天），副本 `fastgallery.jks.bak`；口令留档 `keystore\签名口令.txt`（均不进 git） |
+| keystore | `（签名文件，不随库发布）\fastgallery.jks`（PKCS12 / RSA 2048 / alias `fastgallery` / 36500 天），副本 `fastgallery.jks.bak`；口令留档 `keystore\签名口令.txt`（均不进 git） |
 | 签名配置 | 工程根 `keystore.properties`（`storeFile` 写**绝对路径** `F:/AndroidDev/keystore/fastgallery.jks`），复用 P8 的 `hasSigning` 逻辑 |
 | 版本 | `versionCode 9` / `versionName 0.9.0-p9` |
-| 产物 | `F:\AndroidDev\deliverables\0.9.0-p9\`：universal 28,474,279B（`2736cc45…040cf`）、arm64 16,105,628B（`e62b42fa…3d88`）、x86-test 45,602,991B（只给模拟器） |
+| 产物 | `（本地开发机）\deliverables\0.9.0-p9\`：universal 28,474,279B（`2736cc45…040cf`）、arm64 16,105,628B（`e62b42fa…3d88`）、x86-test 45,602,991B（只给模拟器） |
 | 证书指纹 | SHA-256 `87864a78a226ecd740b528bb8e40991851475c4d2a5c9ccf81ea68298e012910`（三个包一致），APK 签名方案 v2 |
 
 ### 实测（emulator-5554 / API 36）
 
 - `apksigner verify --print-certs`：universal / arm64 / x86 三个包全部 `Verifies`，证书指纹一致
 - 先卸载旧的 debug 签名包再装签名包：成功，`versionName=0.9.0-p9`、`signatures version:2`；再次 `install -r` 走正常覆盖升级
-- 首屏：全部照片 14958 张 · 1 视频；根目录 20 / Camera 4002 / P4Test 7 / Album_11 60 张，四宫格封面正常（`docs/screen/p9-signed-home.png`）
-- 格式角标（验 R8 没误删解码器）：P4Test 7 张里 GIF / 动图 AVIF / APNG / 动图 WEBP 带角标，静态 AVIF（含 10bit）与 HEIC 无角标（`docs/screen/p9-signed-formats.png`）
+- 首屏：全部照片 14958 张 · 1 视频；根目录 20 / Camera 4002 / P4Test 7 / Album_11 60 张，四宫格封面正常（`docs/screen/p9-signed-home.jpg`）
+- 格式角标（验 R8 没误删解码器）：P4Test 7 张里 GIF / 动图 AVIF / APNG / 动图 WEBP 带角标，静态 AVIF（含 10bit）与 HEIC 无角标（`docs/screen/p9-signed-formats.jpg`）
 - `logcat -b crash` 无 `com.fastgallery.local` 记录
 
 ### 踩坑（两条新的）
 
-1. `keystore.properties` 里 `../keystore/...` 被 `rootProject.file()` 解析到 `F:\AndroidDev\projects\keystore\`，构建 `validateSigningRelease FAILED`；改绝对路径才通
+1. `keystore.properties` 里 `../keystore/...` 被 `rootProject.file()` 解析到 `（本地开发机）\projects\keystore\`，构建 `validateSigningRelease FAILED`；改绝对路径才通
 2. PowerShell `Set-Content -Encoding UTF8` 会写 BOM，Java `Properties` 把首键名读成 `\uFEFFstoreFile` → `hasSigning=false`、**静默出 unsigned 包**；改用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))`
 
 （另：过程中模拟器的 permission controller 与 system 进程各 ANR 一次，重启模拟器后全部复验通过，与本 App 无关。）
@@ -561,7 +561,7 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 
 ### 真机（iQOO Z10 Turbo Pro / Android 16）
 
-只做了一件事：抓到 B3 的崩溃日志（`F:\AndroidDev\logs\crash-r1.txt`），据此定位根因。**修复后的包没有装到手机上验证过**，手机上仍是 `0.9.0-p9`。
+只做了一件事：抓到 B3 的崩溃日志（`（本地日志目录）\crash-r1.txt`），据此定位根因。**修复后的包没有装到手机上验证过**，手机上仍是 `0.9.0-p9`。
 
 ### 没做的 / 卡点
 
@@ -572,7 +572,7 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 
 ### 下一步
 
-1. 手机连上后装 `F:\AndroidDev\deliverables\0.9.1-r1\FastGallery-0.9.1-r1-arm64.apk`，按 §3.5 逐条过；过了再 commit + 打 tag `r1-delete`
+1. 手机连上后装 `（本地开发机）\deliverables\0.9.1-r1\FastGallery-0.9.1-r1-arm64.apk`，按 §3.5 逐条过；过了再 commit + 打 tag `r1-delete`
 2. 开 R2 之前先把 R1 提交掉，否则 `FoldersActivity` / `FoldersAdapter` 的改动会和 R2 混在一起
 3. R2 的 gfxinfo 必须用 release 包在真机上采
 
@@ -627,7 +627,7 @@ P7：P5 两个视频开关搬进设置页、真机性能验证（含 500 张删�
 
 ### 进度条：已闭合
 
-回收站模式删 `FG_R1_Time4`（3000 张），逐帧采样（`logs/r1-final-seq-*.png`）：
+回收站模式删 `FG_R1_Time4`（3000 张），逐帧采样（`logs/r1-final-seq-*.jpg`）：
 
 - 8.3s 屏显「正在删除 **568 / 3000**」
 - 27.4s 屏显「正在删除 **1800 / 3000**」
@@ -723,7 +723,7 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 
 ### 收尾状态
 
-- APK：`F:\AndroidDev\deliverables\0.9.2-r2\FastGallery-0.9.2-r2-arm64.apk`（16,128,020 字节，SHA-256 `96A8976B989E92E9E72388580125219205928B750642FD9FB41DDBD29F997DA0`），已装真机（覆盖升级 versionCode 11）
+- APK：`（本地开发机）\deliverables\0.9.2-r2\FastGallery-0.9.2-r2-arm64.apk`（16,128,020 字节，SHA-256 `96A8976B989E92E9E72388580125219205928B750642FD9FB41DDBD29F997DA0`），已装真机（覆盖升级 versionCode 11）
 - 测试壳：`FG_R2_Folders`（30 个 × 3 张）是这轮临时建的，测完删了
 - `FG_R2_Big` 原有 4000 张**本轮开头发现是空的**（上一轮被清过），按原规模重建，删掉 201 后现为 3799；`FG_R2_Small` 200 张保留 —— 两者都给 R3 复测留着，要清随时说
 - 上一轮的 12500 条回收站仍是老样子，没动
@@ -830,7 +830,7 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 | gfxinfo | ⛔ 本轮未测（用户指定不做），**R4 没有可比的帧率数字**，0.00% 基线沿用 R3 |
 | 双指手势 / 图标遮罩 / 回弹定性 | ⛔ 未做（B1 用户跳过；B2 需在启动器里手切遮罩；B3 依赖 gfx） |
 
-证据目录：`F:\AndroidDev\logs\r4\`（`r4-folders-light/dark`、`r4-grid-light/dark`、`r4-grid-select-light/dark`、`r4-dialog-delete-light/dark`、`r4-dialog-sort-light/dark`、`r4-settings-light/dark`、`r4-trash-empty-light/dark`、`r4-viewer-dark`、`r4-dialog-trashclear-light`、`r4-dialog-trashpurge-light`、`r4-font13-folders/grid`、`r4-settings-restored`）。
+证据目录：`（本地日志目录）\r4\`（`r4-folders-light/dark`、`r4-grid-light/dark`、`r4-grid-select-light/dark`、`r4-dialog-delete-light/dark`、`r4-dialog-sort-light/dark`、`r4-settings-light/dark`、`r4-trash-empty-light/dark`、`r4-viewer-dark`、`r4-dialog-trashclear-light`、`r4-dialog-trashpurge-light`、`r4-font13-folders/grid`、`r4-settings-restored`）。
 
 ### 出包
 
@@ -908,7 +908,7 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - 设置项与 R4 交接单一致（5 列 / 时间降序 / 名称降序 / 显示视频开 / 只有视频的文件夹开 / 显示隐藏开 / 已隐藏 0 / 删除前确认），回收站空，浅色主题。
 - 应用未重装，仍是 `0.11.0-r4` / 13。
 
-证据 `F:\AndroidDev\logs\r5\`（截图 `v1-big-grid`/`v5-font13-*`/`v6-grid`/`v6-open-01..10`/`anim-*`/`r5-final-*`，原始 gfx `gfx-*`/`seq-*`/`edge-*`/`cool-*`/`ab-*`）。报告见 `docs/R5验收报告.md`。
+证据 `（本地日志目录）\r5\`（截图 `v1-big-grid`/`v5-font13-*`/`v6-grid`/`v6-open-01..10`/`anim-*`/`r5-final-*`，原始 gfx `gfx-*`/`seq-*`/`edge-*`/`cool-*`/`ab-*`）。报告见 `docs/R5验收报告.md`。
 
 ## SD1 度量与基线（2026-11-27，纯埋点、零业务逻辑改动，测包 0.11.1-sd1perf / versionCode 14）
 
@@ -922,7 +922,7 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 
 ### 语料
 
-`/storage/8348-141F/`：`DCIM/FGSD/F0001..F1500`（各 20 张）、`NM01..NM30`（`.nomedia`）、`DEEP1..DEEP3/l1..l4`、`DCIM/FGBIG/BIG10K`（10,000 张）、`Movies/FGSD_Video/V01,V02`（各 10 个 64 字节最小 mp4）。核对：`entries=40,035` / `folders=1,506` / 展示层 `1,504 目录 / 40,015 图`。生成脚本 `F:\AndroidDev\testdata\sd1\sd1_corpus.sh`，整套约 46 分钟（10k 大目录受 exFAT 目录膨胀拖慢，约 178 文件/分钟）。
+`/storage/8348-141F/`：`DCIM/FGSD/F0001..F1500`（各 20 张）、`NM01..NM30`（`.nomedia`）、`DEEP1..DEEP3/l1..l4`、`DCIM/FGBIG/BIG10K`（10,000 张）、`Movies/FGSD_Video/V01,V02`（各 10 个 64 字节最小 mp4）。核对：`entries=40,035` / `folders=1,506` / 展示层 `1,504 目录 / 40,015 图`。生成脚本 `（本地测试素材）\sd1\sd1_corpus.sh`，整套约 46 分钟（10k 大目录受 exFAT 目录膨胀拖慢，约 178 文件/分钟）。
 
 ### 基线（每场景 3 次取中位，详见 `docs/reports/SD1-基线.md`）
 
@@ -944,7 +944,7 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - 单测 `suite=8 / cases=53 / failed=0`；测包 27.19 MB，SHA-256 `F7952F75F7DE9DC648F2B413FB973DF1C12FF6231AACC0853C6D55810E210D19`，已 `install -r` 装机（vc 14）。
 - **s8（插拔卡后）未测**：`MEDIA_UNMOUNTED/MOUNTED` 是系统保护广播，`adb` 发不出去，只能人手拔插。
 - 代码未提交、未打 tag（纯埋点，是否单独 commit 由用户定）。
-- 证据 `F:\AndroidDev\logs\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`，报告 `docs/reports/SD1-基线.md` + `docs/reports/SD1交接.md`。**本轮结束，未动 SD2。**
+- 证据 `（本地日志目录）\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`，报告 `docs/reports/SD1-基线.md` + `docs/reports/SD1交接.md`。**本轮结束，未动 SD2。**
 
 ## SD2 卡卷快源 + 双源合并 + 同卷串行（2026-11-27，tag `sd2-fast`，版本 0.11.2-sd2fast / versionCode 14）
 
@@ -972,7 +972,7 @@ shell 侧同 URI 40,015 行、应用内只取 `_id` 0 行；同一段代码查 p
 SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），不是 App 出目录时间；SD1 原始日志里同样是一次 18.6 s 扫描 + 一次发布。主线程假死本轮未复现（`debuggerd` 需 root 被拒，`gfxinfo` 扫卡期连滑 12 次出 244 帧 / janky 8.6% / P90 28 ms）。
 
 ### 收尾状态
-单测 `cases=60 / failed=0`；测包 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd2\`，交接 `docs/reports/SD2-交接.md`（**§8 是给 SD4 的开工交接**）。
+单测 `cases=60 / failed=0`；测包 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，已装机（vc 14）。证据 `（本地日志目录）\sd2\`，交接 `docs/reports/SD2-交接.md`（**§8 是给 SD4 的开工交接**）。
 
 ### 下一步（已定）
 用户选定 **B → A**：下一轮先做 **SD4**（渐进发布 + 增量 + IO 配额），SD3 后置。跳级代价：SD4 要自己建 `dir_index` / `media_index` 两张表（详见 `docs/reports/SD2-交接.md` §8.2）。SD4 的 A/B 基线（18.4–19.0 s / 324 ms / 39 ms / 322 ms / 106.8 MB / 60 例）见 §8.5。
@@ -1003,7 +1003,7 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 2. **SD2 的"卡卷 MediaStore 第三方不可见"要修正**：系统重建卡索引后，`ms.query volume=8348-141F rows=40015`、`scan.quick entries=40035 ms=1710` —— 之前的 0 行是"卡还没入库"。**SD3 应把快源重新纳入设计。**
 
 ### 收尾状态
-单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd1\`，交接 `docs/reports/SD4-交接.md`。已提交 `fb05921` 并打 tag `sd4-inc`（含原先未跟踪的 `docs/refs/`）。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。
+单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `（本地日志目录）\sd1\`，交接 `docs/reports/SD4-交接.md`。已提交 `fb05921` 并打 tag `sd4-inc`（含原先未跟踪的 `docs/refs/`）。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。
 
 ## SD3 文件级索引 + 键集分页（2026-11-27，版本 0.11.4-sd3index / versionCode 14）
 
@@ -1035,7 +1035,7 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 6. 删除验证误删了内置存储 1 张截图（"全部照片"跨卷，首项属于内置卷）；以后删除验证只在纯卡卷目录里做。
 
 ### 收尾状态
-APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C837FAAFC`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd3\`，交接 `docs/reports/SD3-交接.md`。欠账：首扫与掉帧（卡仍是退化态，`cat` 100 次 2.14 s）、DB 体积（release 无法 `run-as`）、`scanFolder` 兜底真机用例、大批量删除端到端。下一步按计划进 SD5（缩略图落盘）/ SD6（封面落盘），两者现在都可以直接从索引行取 `ref` / `thumbUri`，不要再扫目录。
+APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C837FAAFC`，已装机（vc 14）。证据 `（本地日志目录）\sd3\`，交接 `docs/reports/SD3-交接.md`。欠账：首扫与掉帧（卡仍是退化态，`cat` 100 次 2.14 s）、DB 体积（release 无法 `run-as`）、`scanFolder` 兜底真机用例、大批量删除端到端。下一步按计划进 SD5（缩略图落盘）/ SD6（封面落盘），两者现在都可以直接从索引行取 `ref` / `thumbUri`，不要再扫目录。
 
 ## SD5 缩略图快路径 + 两段式（2026-11-27，版本 0.11.5-sd5thumb / versionCode 14）
 
@@ -1068,7 +1068,7 @@ APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C
 6. Gradle 守护进程连续 OOM 崩（`hs_err` 是 native malloc 失败）：本机提交内存只剩几百 MB 时，`-Xmx3g/2g` 都起不来，最后用 `-Xmx1g -Dorg.gradle.workers.max=1 --no-parallel` 才过。
 
 ### 收尾状态
-APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC443ADB29`，已装机（vc 14 / `0.11.5-sd5thumb`）。证据 `F:\AndroidDev\logs\sd5j_cold`、`sd5j_warm`、`sd5j_fmt`（另有 `sd5f`/`sd5g1-3` 中间轮）。交接 `docs/reports/SD5-交接.md`。欠亏：①10bit AVIF 白块（要不要加"无法解码"占位**待拍板**）；②翻屏后 PSS 305 MB 超 200 MB；③计划书"1 万张目录首屏 35 格"在本机（4 列 8 格）量不出 35 格，需要换手机或改验收口径；④换列数不串键没在真机上验（单测只验键不相等）。下一步按计划进 SD6（封面聚合）。
+APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC443ADB29`，已装机（vc 14 / `0.11.5-sd5thumb`）。证据 `（本地日志目录）\sd5j_cold`、`sd5j_warm`、`sd5j_fmt`（另有 `sd5f`/`sd5g1-3` 中间轮）。交接 `docs/reports/SD5-交接.md`。欠亏：①10bit AVIF 白块（要不要加"无法解码"占位**待拍板**）；②翻屏后 PSS 305 MB 超 200 MB；③计划书"1 万张目录首屏 35 格"在本机（4 列 8 格）量不出 35 格，需要换手机或改验收口径；④换列数不串键没在真机上验（单测只验键不相等）。下一步按计划进 SD6（封面聚合）。
 
 ## SD6 封面三层缓存 + 限流 + 滚动门控（2026-11-27，版本 0.11.6-sd6cover / versionCode 14）
 
@@ -1099,7 +1099,7 @@ APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC4
 6. `pm clear` 可正常用（`--cache-only` 才会卡死 adb），清完要补 `appops ... MANAGE_EXTERNAL_STORAGE` + 两条 `READ_MEDIA_*`。
 
 ### 收尾状态
-APK 27.27 MB，SHA-256 `CE774731283EC7552D796A18A1E0A562E6884A13ADC6C202250E61C6541F7A85`，已装机（vc 14 / `0.11.6-sd6cover`）。证据 `F:\AndroidDev\logs\sd6\`（`cold1`、`scroll1`、`fill*`、`coldclear/coldfill`、`warm2/warm3`、`paths`、`sd5base-*`、`sd6-v2-*`）。交接 `docs/reports/SD6-交接.md`，验收 `docs/reports/SD6-封面报告.md`。欠账：①10bit AVIF 仍是底色 —— **2026-11-28 按"影响极小"决定不修**（本机 40403 张里 1 张、底色而非白块、失败 <20ms 不拖累同屏；占位与负缓存都不做，本轮已把它从 2s 降到 <20ms）；②6–9 卡同时冷拼贴尾部 340ms（>300ms）；③PSS 196MB 咬线、格式区未复测；④换列数/磁盘 trim 仍无真机入口；⑤"1 万张首屏 35 格"在本机仍量不出（3 列 9 格）。下一步按计划进 SD7（`MiniThumb` + 出包）。
+APK 27.27 MB，SHA-256 `CE774731283EC7552D796A18A1E0A562E6884A13ADC6C202250E61C6541F7A85`，已装机（vc 14 / `0.11.6-sd6cover`）。证据 `（本地日志目录）\sd6\`（`cold1`、`scroll1`、`fill*`、`coldclear/coldfill`、`warm2/warm3`、`paths`、`sd5base-*`、`sd6-v2-*`）。交接 `docs/reports/SD6-交接.md`，验收 `docs/reports/SD6-封面报告.md`。欠账：①10bit AVIF 仍是底色 —— **2026-11-28 按"影响极小"决定不修**（本机 40403 张里 1 张、底色而非白块、失败 <20ms 不拖累同屏；占位与负缓存都不做，本轮已把它从 2s 降到 <20ms）；②6–9 卡同时冷拼贴尾部 340ms（>300ms）；③PSS 196MB 咬线、格式区未复测；④换列数/磁盘 trim 仍无真机入口；⑤"1 万张首屏 35 格"在本机仍量不出（3 列 9 格）。下一步按计划进 SD7（`MiniThumb` + 出包）。
 
 
 ## SD7 回归补强 + MiniThumb（目录级）+ 验收出包（2026-11-28，版本 0.12.0-sd / versionCode 15）
@@ -1133,4 +1133,4 @@ MiniThumb 按拍板的 B（目录级）落地：**1512 张合计 1.27MB（0.84KB
 4. 首版 `MINI_BATCH=60`（单轮只补 60 个目录）实测太小，改切片 40/120ms/上限 600 后 600 目录/5.7s。
 
 ### 收尾状态
-包：`FastGallery-0.12.0-sd-universal.apk`（28,614,028B / `DDB8E64C…BCF824`，已装机）、`FastGallery-0.12.0-sd-arm64.apk`（16,245,377B / `08780702…511ECB`）。证据 `F:\AndroidDev\logs\sd7b\`（+ `sd7c`/`sd7d` 两批滚动样本）。验收 `docs/reports/SD7-验收报告.md`。欠账：①T1 首扫 23.8s（嗅探全量 13s + 快源 1.6s 是下手处，快源该"指纹变了才跑"）；②T3 增量 2.2s（同一根因）；③网格页 BIG10K 连滑 10 屏 PSS 390MB（本轮零改动，SD3 已记 305MB，需单独开一轮）；④增量后首次冷启动会全目录 walk 一次（`Σ folder_index ≠ countByVolume` 时守卫退化，6.7s）；⑤删除/回收站 UI、拔卡、只读卡本轮未复测（物理/语料成本）。
+包：`FastGallery-0.12.0-sd-universal.apk`（28,614,028B / `DDB8E64C…BCF824`，已装机）、`FastGallery-0.12.0-sd-arm64.apk`（16,245,377B / `08780702…511ECB`）。证据 `（本地日志目录）\sd7b\`（+ `sd7c`/`sd7d` 两批滚动样本）。验收 `docs/reports/SD7-验收报告.md`。欠账：①T1 首扫 23.8s（嗅探全量 13s + 快源 1.6s 是下手处，快源该"指纹变了才跑"）；②T3 增量 2.2s（同一根因）；③网格页 BIG10K 连滑 10 屏 PSS 390MB（本轮零改动，SD3 已记 305MB，需单独开一轮）；④增量后首次冷启动会全目录 walk 一次（`Σ folder_index ≠ countByVolume` 时守卫退化，6.7s）；⑤删除/回收站 UI、拔卡、只读卡本轮未复测（物理/语料成本）。
