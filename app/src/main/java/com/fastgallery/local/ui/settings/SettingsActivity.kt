@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -33,6 +34,9 @@ import kotlinx.coroutines.launch
  *
  * 只放三块：删除方式、回收站、权限状态。P5 的两个视频开关仍留在各自的溢出菜单里，
  * 这一阶段不搬（避免顺手改 P5 的入口），P7 做兼容时统一收进来。
+ *
+ * 开源后在页面底部加了「关于」：许可证全文与第三方组件清单直接来自 `res/raw`，
+ * 保证随 APK 分发的许可证副本与仓库里的 LICENSE 是同一份。
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -83,6 +87,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.version.text = getString(R.string.settings_version, BuildConfig.VERSION_NAME)
         setupBrowseSection()
         setupHiddenSection()
+        setupAboutSection()
     }
 
     override fun onResume() {
@@ -140,6 +145,39 @@ class SettingsActivity : AppCompatActivity() {
         binding.switchShowHidden.setOnCheckedChangeListener { _, checked ->
             ServiceLocator.repository.setShowHidden(checked)
         }
+    }
+
+    // ------------------------------------------------------------------ 关于（开源许可）
+
+    private fun setupAboutSection() {
+        binding.aboutLicense.setOnClickListener {
+            showRawTextDialog(getString(R.string.settings_about_license), R.raw.license_gpl3)
+        }
+        binding.aboutThirdParty.setOnClickListener {
+            showRawTextDialog(getString(R.string.settings_about_third_party), R.raw.third_party_notices)
+        }
+    }
+
+    /**
+     * 许可证全文（GPL-3.0 约 35KB）这类长文本：弹窗内滚动、可长按选择复制。
+     * 文案直接读 `res/raw`，与仓库里的 LICENSE / THIRD-PARTY-NOTICES 是同一份，
+     * 分发 APK 时随二进制一起给出许可证副本（GPL-3.0 §4 的要求）。
+     */
+    private fun showRawTextDialog(title: String, rawRes: Int) {
+        val view = layoutInflater.inflate(R.layout.dialog_text, null)
+        view.findViewById<TextView>(R.id.dialogText).text = runCatching {
+            resources.openRawResource(rawRes).use { stream ->
+                stream.bufferedReader().use { it.readText() }
+            }
+        }.getOrElse { tr ->
+            Lg.w("read raw res $rawRes failed", tr)
+            getString(R.string.settings_about_read_failed)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(view)
+            .setPositiveButton(R.string.action_close, null)
+            .show()
     }
 
     private fun syncSpanLabel(span: Int) {

@@ -173,6 +173,14 @@
     <string name="settings_hidden_hint">长按任意文件夹可进入多选，批量隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
     <string name="settings_hidden_count">已隐藏 %1$d 个文件夹</string>
 
+    <!-- 关于：开源许可 -->
+    <string name="settings_section_about">关于</string>
+    <string name="settings_about_license">开源许可</string>
+    <string name="settings_about_third_party">第三方组件与许可</string>
+    <string name="settings_about_hint">本应用以 GNU GPL v3.0 发布，点开可查看许可证全文与第三方组件清单。</string>
+    <string name="settings_about_read_failed">许可证文本读取失败，请查看仓库里的 LICENSE 文件。</string>
+    <string name="action_close">关闭</string>
+
     <!-- SD4：扫描进度与重建索引 -->
     <string name="folder_scanning">正在扫描 %1$s · 已发现 %2$d 个文件夹</string>
     <string name="menu_rebuild_index">重建索引</string>
