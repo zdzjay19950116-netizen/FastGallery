@@ -59,7 +59,8 @@ object ServiceLocator {
     /** SD4：直扫器（只负责"扫"，索引的读写在 Repository 里）。两个 Repository 共用同一个实例 */
     private val directScanner: DirectScanner by lazy { DirectScanner(cardIo) }
 
-    val coverLoader: CoverLoader by lazy { CoverLoader(appContext, cardIo) }
+    /** SD6：封面三层缓存（内存 24MB + `cacheDir/covers` 150MB + 解码），解码复用同一个 [thumbSource] */
+    val coverLoader: CoverLoader by lazy { CoverLoader(appContext, cardIo, thumbSource) }
 
     /** SD5：解码顺序（①系统缩略图 ②JPEG 内嵌 ③ImageDecoder ④BitmapFactory）只在这里建一次 */
     val thumbSource: ThumbSource by lazy { ThumbSource(appContext) }

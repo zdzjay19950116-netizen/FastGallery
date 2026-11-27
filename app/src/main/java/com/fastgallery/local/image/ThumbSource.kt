@@ -24,6 +24,11 @@ import java.io.File
  * 视频：① 系统缩略图 → `MediaMetadataRetriever` 抽帧（[VideoFrames]，并发由调用方限定为 1）。
  *
  * 每张图回报走了哪条路径（[Path]），网格验收要拿 ①②③④ 的占比说话（没有分母的"变快了"不算数）。
+ *
+ * SD6 只加了一点：[decode] 的 [coarseEmbedded]。文件夹页"先用 refs[0] 铺满整卡"那一段
+ * 目标边长是 2×格子宽，内嵌缩略图按 2/3 的清晰度门槛一定被拒，只能落到 ③ 整文件解码（86ms 起），
+ * 首帧 ≤50ms 就成了空话。这一档允许"粗一点"只是为了先把颜色铺上去，**四宫格那一档照旧走严格判据**，
+ * 网格（`ThumbnailLoader`）也一个字没动。
  */
 class ThumbSource(context: Context) {
 
@@ -41,7 +46,21 @@ class ThumbSource(context: Context) {
 
     data class Result(val bitmap: Bitmap?, val path: Path)
 
-    fun decode(request: ThumbRequest, targetPx: Int): Result {
+    /**
+     * [coarseEmbedded] 只给文件夹页"单图铺满整卡"那一档用：允许清晰度不达标的内嵌缩略图，
+     * 换"只读 APP1 的 20–60KB、几毫秒出图"。默认 false，网格与四宫格的口径与 SD5 完全一致。
+     *
+     * [lastResortFullDecode] 关掉 ④ `BitmapFactory` 兜底，只给封面用。理由是本机实测：
+     * `static_avif_10bpc.avif` 在 ③ 失败后落到 ④ 要 **跑满 2 秒才返回 null**，
+     * 而那 2 秒占着卡上仅有的 2 个封面名额，整屏其他卡片一起卡住。
+     * 网格不关（一格白块比一格慢更糟），封面是 300px 的小图，白块和慢图之间选"快"。
+     */
+    fun decode(
+        request: ThumbRequest,
+        targetPx: Int,
+        coarseEmbedded: Boolean = false,
+        lastResortFullDecode: Boolean = true,
+    ): Result {
         if (targetPx <= 0) return Result(null, Path.NONE)
 
         // ① 系统缩略图：thumbUri 优先，内置卷的 content:// ref 等价（它本来就是 MediaStore URI）
@@ -58,7 +77,7 @@ class ThumbSource(context: Context) {
 
         // ② JPEG 内嵌缩略图（只对本地文件；content:// 读不到磁盘路径）
         if (!request.ref.startsWith("content://") && looksLikeJpeg(request.name)) {
-            val embedded = embeddedJpegThumbnail(request.ref, targetPx)
+            val embedded = embeddedJpegThumbnail(request.ref, targetPx, coarseEmbedded)
             if (embedded != null) return Result(embedded, Path.EXIF)
         }
 
@@ -72,7 +91,8 @@ class ThumbSource(context: Context) {
         if (!file.isFile) return Result(null, Path.NONE)
         decodeWithImageDecoder(file, targetPx)?.let { return Result(it, Path.IMAGE_DECODER) }
 
-        // ④ BitmapFactory 兜底
+        // ④ BitmapFactory 兜底（封面关掉：见 [lastResortFullDecode] 的注释）
+        if (!lastResortFullDecode) return Result(null, Path.IMAGE_DECODER)
         return Result(decodeWithBitmapFactory(file, targetPx), Path.BITMAP_FACTORY)
     }
 
@@ -97,25 +117,27 @@ class ThumbSource(context: Context) {
      *
      * 方向必须还原：相机竖拍时 IFD1 里的小图是**未旋转**的，直接铺格会出现"横着的竖拍照片"。
      */
-    private fun embeddedJpegThumbnail(path: String, targetPx: Int): Bitmap? = try {
+    private fun embeddedJpegThumbnail(path: String, targetPx: Int, coarse: Boolean): Bitmap? = try {
         val exif = ExifInterface(path)
         val bytes = exif.getThumbnail()
         if (bytes == null || bytes.isEmpty()) {
             null
         } else {
             val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            decodeEmbedded(bytes, targetPx)?.let { rotate(it, orientation) }
+            decodeEmbedded(bytes, targetPx, coarse)?.let { rotate(it, orientation) }
         }
     } catch (t: Throwable) {
         Lg.w("thumb exif failed path=$path ${t.message}")
         null
     }
 
-    private fun decodeEmbedded(bytes: ByteArray, targetPx: Int): Bitmap? {
+    private fun decodeEmbedded(bytes: ByteArray, targetPx: Int, coarse: Boolean): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val shortSide = minOf(bounds.outWidth, bounds.outHeight)
-        if (shortSide <= 0 || !acceptsEmbedded(shortSide, targetPx)) return null
+        if (shortSide <= 0) return null
+        // 严格档才要"够清楚"；coarse 档只要求能解出图（先用颜色铺上，四宫格随后替换）
+        if (!coarse && !acceptsEmbedded(shortSide, targetPx)) return null
         var sample = 1
         while (shortSide / (sample * 2) >= targetPx) sample *= 2
         val decoded = BitmapFactory.decodeByteArray(

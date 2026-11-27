@@ -1069,3 +1069,34 @@ APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C
 
 ### 收尾状态
 APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC443ADB29`，已装机（vc 14 / `0.11.5-sd5thumb`）。证据 `F:\AndroidDev\logs\sd5j_cold`、`sd5j_warm`、`sd5j_fmt`（另有 `sd5f`/`sd5g1-3` 中间轮）。交接 `docs/reports/SD5-交接.md`。欠亏：①10bit AVIF 白块（要不要加"无法解码"占位**待拍板**）；②翻屏后 PSS 305 MB 超 200 MB；③计划书"1 万张目录首屏 35 格"在本机（4 列 8 格）量不出 35 格，需要换手机或改验收口径；④换列数不串键没在真机上验（单测只验键不相等）。下一步按计划进 SD6（封面聚合）。
+
+## SD6 封面三层缓存 + 限流 + 滚动门控（2026-11-27，版本 0.11.6-sd6cover / versionCode 14）
+
+### 判断
+封面这笔账终于算清了：**同手势 A/B 掉帧 0.33%（SD5 代码 0.39%）、p99 23ms（SD5 27ms）**，二次启动进文件夹页 **0.5s 内全部封面到屏**，停手后当前屏四宫格 **197–260ms 补齐**，封面首帧中位数 **22ms**、最大 87ms。PSS 首屏 92MB（SD5 139MB），同手势滑完 196MB（SD5 185MB），都在 ≤200MB 内但咬线（同手势滑完 196MB）。单测 98 例全绿。
+
+### 做法
+- `image/CoverLoader.kt` 重做成三层：L1 `LruCache` 24MB + L2 `cacheDir/covers`（复用 `ThumbDiskCache`，150MB 硬上限）+ 解码走 `ThumbSource`（**卡上不再 `decodeFile()` 解整图**）。键 `模式#列宽#refs哈希#maxModified`（`coverKey`/`stableHash`/`diskFileName` 是 `internal` 纯函数）。
+- 两段式：`loadSingle(refs[0])` 目标 2×格子宽先铺满整卡（只进 L1）→ `load(refs)` 四宫格替换（成品进 L2）。卡 2 / 内置 4（`limitedParallelism` + `CardIo.Kind.COVER`），写盘单独 1 条道。
+- `FoldersAdapter`：滚动门控（`DRAGGING/SETTLING` 一个解码都不发，只吃 L1）、`IDLE + 120ms` 两波批量（先整屏单图 → 再统一四宫格）、`Job` + tag 双保险、`onViewRecycled` 撤任务、同卡重绑不重取；`FoldersActivity` 接 `coverScrollListener`、`onDestroy` 打 `cover.stats`。`compose()` 复用 `Paint`，`Canvas` 4 个小池。
+- `ThumbSource.decode()` 加两个默认参数：`coarseEmbedded`（只给单图档放宽清晰度门槛）、`lastResortFullDecode`（**封面传 false，网格不传**，网格口径一个字没动）。
+- 新增 `scripts/sd6-gfx.ps1`（同手势 A/B），**按旋转后的屏尺寸算坐标**（SD1 那个脚本用自然竖屏值，横屏下 y 越界、手势被整段丢弃，实测 0 帧）。
+
+### 数字（release 包，3 列 cellSize=323）
+- 掉帧 A/B（40 次 220ms 滑动 / 350ms 间隔 / 不预热）：SD6 **0.22 / 0.33 / 0.35%**（中位 0.33，p99 23/30/22ms）；SD5 代码（tag `sd5-thumb` 另建）**0.48 / 0.30%**（中位 0.39，p99 28/27ms）。
+- `cover.firstCard`：首屏 15/24ms；卡卷目录 15–60ms；12MP 目录 84–87ms；中位 22–33ms。
+- 停手→全屏四宫格：冷拼贴 197/204/212/220/260ms（3–6 卡各 4 次真解码）；全 L2 命中 ≈145ms。
+- 二次启动（进程杀掉、L2 暖）：`folders.firstScreen 283ms`，0.5s 截图封面全到屏。
+- `cover.paths`（FGSD 段）：`system=2 exif=0 imageDecoder=197` —— 本机语料没有可用的 IFD1 内嵌缩略图，封面主路是 ③ 目标尺寸解码（5–90ms/张），不是 ④ 全图解码。
+- L1 顶到 24MB（23.4MB）；L2 223KB / 51 文件（语料封面压完 4KB 级，离 150MB 极远）。
+
+### 坑
+1. **同一张卡被发起两次**：`bind` 自己发一次、停手批量又发一次 → `cover.requests` 翻倍，且批量把在飞的四宫格取消重来（compose 呈 125ms 规律间隔）。改成批量只挑"没任务在跑"的槽。
+2. **写盘占着解码道**：646px 压 webp ~100ms 写在 `cardLane` 里 → 下一批拼贴被推迟，"停手→补齐"从 200ms 拉到 370ms。改独立写盘道。
+3. **10bit AVIF 的 ④ 兜底跑满 2 秒**：`static_avif_10bpc.avif` 在 ③ 后落 `BitmapFactory` 要 2019ms 才返回 null，占死 2 个封面名额（`cover.compose ms=2134`）。封面关掉 ④，网格保留。
+4. **`setprop log.tag.FastGalleryPerf` 是进程级**：改完必须 `am force-stop` 重开，已在跑的进程照旧静默（白等一轮）。
+5. **`cover.stats` 只在 `onDestroy`**：BACK 在这台机上有时不 finish，**转一次屏**（`user_rotation 0/1`）最稳。
+6. `pm clear` 可正常用（`--cache-only` 才会卡死 adb），清完要补 `appops ... MANAGE_EXTERNAL_STORAGE` + 两条 `READ_MEDIA_*`。
+
+### 收尾状态
+APK 27.27 MB，SHA-256 `CE774731283EC7552D796A18A1E0A562E6884A13ADC6C202250E61C6541F7A85`，已装机（vc 14 / `0.11.6-sd6cover`）。证据 `F:\AndroidDev\logs\sd6\`（`cold1`、`scroll1`、`fill*`、`coldclear/coldfill`、`warm2/warm3`、`paths`、`sd5base-*`、`sd6-v2-*`）。交接 `docs/reports/SD6-交接.md`，验收 `docs/reports/SD6-封面报告.md`。欠账：①10bit AVIF 仍是底色（SD5 提的"无法解码占位"待拍板，本轮已把它从 2s 降到 <20ms）；②6–9 卡同时冷拼贴尾部 340ms（>300ms）；③PSS 196MB 咬线、格式区未复测；④换列数/磁盘 trim 仍无真机入口；⑤"1 万张首屏 35 格"在本机仍量不出（3 列 9 格）。下一步按计划进 SD7（`MiniThumb` + 出包）。

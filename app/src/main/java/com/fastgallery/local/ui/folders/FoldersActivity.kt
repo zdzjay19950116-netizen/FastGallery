@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
@@ -44,6 +45,8 @@ import com.fastgallery.local.ui.settings.SettingsActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -84,6 +87,30 @@ class FoldersActivity : AppCompatActivity() {
     /** 上一帧是否处于"删除中"，用来在删除结束时提示一次结果 */
     private var wasDeleting = false
 
+    /** SD6：停手后等这么久再批量发封面（§4.6 第 4 条"IDLE 后 120ms 批量发起"） */
+    private var coverFlushJob: Job? = null
+
+    /**
+     * SD6 滚动门控：`DRAGGING/SETTLING` 期间一个封面解码都不发（卡上只有 2 个封面名额，
+     * 快滑时几百个任务一起压上去，缩略图和扫描全被拖死）；停手 120ms 后才批量补齐。
+     */
+    private val coverScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                adapter.setScrollIdle(true)
+                coverFlushJob?.cancel()
+                coverFlushJob = lifecycleScope.launch {
+                    delay(COVER_IDLE_DELAY_MS)
+                    adapter.flushCovers()
+                }
+            } else {
+                coverFlushJob?.cancel()
+                coverFlushJob = null
+                adapter.setScrollIdle(false)
+            }
+        }
+    }
+
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
             Lg.i("read permission result=$grants")
@@ -122,6 +149,9 @@ class FoldersActivity : AppCompatActivity() {
             onCardClick = { card -> onCardClicked(card) },
         )
         binding.recycler.adapter = adapter
+        // SD6：滚动门控要能遍历"当前挂在屏幕上的卡片"，所以把 RecyclerView 交给适配器
+        adapter.attachRecycler(binding.recycler)
+        binding.recycler.addOnScrollListener(coverScrollListener)
 
         // R2：长按 / 滑动选择 / 边缘自动滚动交给通用控制器（与网格页同一套）。
         // 长按不再由卡片的 OnLongClickListener 处理，否则会和拖选抢触摸。
@@ -221,7 +251,10 @@ class FoldersActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        coverFlushJob?.cancel()
         adapter.cancel()
+        // SD6：离开页面打一行命中率/体积（交接单里直接引用这一行）
+        Perf.mark("cover.stats", "line" to ServiceLocator.coverLoader.statsLine())
         super.onDestroy()
     }
 
@@ -391,6 +424,8 @@ class FoldersActivity : AppCompatActivity() {
                 videoCount = if (state.showVideos) state.totalVideos else 0,
                 refs = state.allCoverRefs,
                 allPhotos = true,
+                // SD6：缓存键要带"最新修改时间"，否则新增了更新的图，封面还挂着旧的
+                coverModified = latestModifiedOf(state),
             ),
         )
         state.groups.forEach { group ->
@@ -433,12 +468,17 @@ class FoldersActivity : AppCompatActivity() {
                         isRemovable = group.volume.isRemovable,
                         hidden = hidden,
                         pinned = pinned,
+                        coverModified = folder.latestModified,
                     ),
                 )
             }
         }
         return rows
     }
+
+    /** SD6："全部照片"卡片的封面缓存键时间 = 所有目录里最新的那个（有更新的图进来，封面就该重拼） */
+    private fun latestModifiedOf(state: FoldersUiState): Long =
+        state.groups.maxOfOrNull { group -> group.folders.maxOfOrNull { it.latestModified } ?: 0L } ?: 0L
 
     private fun keyOf(folder: FolderIndexEntity): String =
         "${folder.volumeId}/${folder.path}"
@@ -729,5 +769,8 @@ class FoldersActivity : AppCompatActivity() {
 
         /** R1：被删卡片的渐隐时长 */
         private const val REMOVE_ANIM_MS = 200L
+
+        /** SD6：停手后多久批量发封面（§4.6 第 4 条） */
+        private const val COVER_IDLE_DELAY_MS = 120L
     }
 }

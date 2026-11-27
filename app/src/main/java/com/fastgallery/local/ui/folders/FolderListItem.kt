@@ -24,5 +24,10 @@ sealed interface FolderListItem {
         val hidden: Boolean = false,
         /** P0 补救 R-02：是否置顶 */
         val pinned: Boolean = false,
+        /**
+         * SD6：目录最新修改时间，进封面缓存键（`cellSize#refs hash#maxModified`）。
+         * 目录里换了图这个值就变，磁盘/内存里的旧封面自然失效，不用等 LRU 淘汰。
+         */
+        val coverModified: Long = 0L,
     ) : FolderListItem
 }
