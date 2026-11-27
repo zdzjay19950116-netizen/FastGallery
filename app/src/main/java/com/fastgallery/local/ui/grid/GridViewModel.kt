@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.data.media.MediaCursor
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaPageSource
@@ -190,9 +191,14 @@ class GridViewModel(
                     failed = false,
                 )
                 if (reset) {
-                    Lg.i(
-                        "P3Perf gridFirstPage ms=${SystemClock.elapsedRealtime() - started} " +
-                            "items=${items.size} allPhotos=$allPhotos folder=$volumeId/$folderPath",
+                    // SD1：原来叫 P3Perf gridFirstPage，按 §4.1 统一成 grid.firstPage（T4/T8 的采集点）
+                    Perf.mark(
+                        "grid.firstPage",
+                        "ms" to (SystemClock.elapsedRealtime() - started),
+                        "items" to items.size,
+                        "page" to page.size,
+                        "allPhotos" to allPhotos,
+                        "folder" to "$volumeId/$folderPath",
                     )
                 }
             } catch (t: Throwable) {

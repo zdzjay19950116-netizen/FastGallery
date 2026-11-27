@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.LruCache
 import android.util.Size
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,9 @@ class ThumbnailLoader(
     private val diskHits = AtomicInteger()
     private val misses = AtomicInteger()
 
+    /** SD1：in-flight 峰值（`thumb.peak`），用来佐证"一次滑动把几百个解码压到卡上" */
+    private val inFlightPeak = AtomicInteger(0)
+
     suspend fun load(request: ThumbRequest, targetPx: Int): Bitmap? =
         load(request, targetPx, lowPriority = false)
 
@@ -76,7 +80,10 @@ class ThumbnailLoader(
         }
         val work = inFlight[memoryKey] ?: synchronized(inFlight) {
             inFlight[memoryKey] ?: scope.async { decodeAndCache(request, targetPx, memoryKey, lowPriority) }
-                .also { inFlight[memoryKey] = it }
+                .also {
+                    inFlight[memoryKey] = it
+                    if (Perf.enabled) noteInFlightPeak(inFlight.size, request.isRemovable)
+                }
         }
         val bitmap = work.await()
         if (bitmap != null && memory.get(memoryKey) == null) memory.put(memoryKey, bitmap)
@@ -109,6 +116,20 @@ class ThumbnailLoader(
         "P3Perf thumbStats mem=${memoryHits.get()} disk=${diskHits.get()} miss=${misses.get()} " +
             "l2Mb=${disk.sizeBytes() / 1024 / 1024}"
 
+    /**
+     * SD1：in-flight 峰值只记"创新高"那几次，别每次请求都打。
+     * 这个数字就是 §1.3 H7 说的"并发无上限"的直接证据。
+     */
+    private fun noteInFlightPeak(size: Int, removable: Boolean) {
+        var previous = inFlightPeak.get()
+        while (size > previous && !inFlightPeak.compareAndSet(previous, size)) {
+            previous = inFlightPeak.get()
+        }
+        if (size > previous) {
+            Perf.mark("thumb.peak", "inFlight" to size, "removable" to removable)
+        }
+    }
+
     private suspend fun decodeAndCache(
         request: ThumbRequest,
         targetPx: Int,
@@ -118,7 +139,17 @@ class ThumbnailLoader(
         val started = SystemClock.elapsedRealtime()
         val diskName = ThumbKeys.diskName(request.ref, targetPx, request.modified)
         disk.read(diskName)?.let {
-            diskHits.incrementAndGet()
+            val hits = diskHits.incrementAndGet()
+            // SD1：每 25 次命中打一行，凑出 L2 命中率（单条太吵，一次也不打又算不出率）
+            if (Perf.enabled && hits % L2_HIT_LOG_STEP == 0) {
+                Perf.mark(
+                    "thumb.l2hit",
+                    "hits" to hits,
+                    "mem" to memoryHits.get(),
+                    "miss" to misses.get(),
+                    "px" to targetPx,
+                )
+            }
             return it
         }
         misses.incrementAndGet()
@@ -135,8 +166,15 @@ class ThumbnailLoader(
         if (bitmap != null) {
             disk.write(diskName, bitmap)
             val cost = SystemClock.elapsedRealtime() - started
+            // SD1：原来叫 P3Perf thumbSlow。只记 ≥20ms 的慢解码（快的那部分对"平均 <25ms"没贡献）
             if (cost >= SLOW_DECODE_MS) {
-                Lg.i("P3Perf thumbSlow ms=$cost ref=${request.ref} px=$targetPx")
+                Perf.mark(
+                    "thumb.decode",
+                    "ms" to cost,
+                    "px" to targetPx,
+                    "removable" to request.isRemovable,
+                    "video" to request.isVideo,
+                )
             }
         }
         if (bitmap == null) memory.remove(memoryKey)
@@ -227,5 +265,8 @@ class ThumbnailLoader(
         private const val PREFETCH_PARALLELISM = 1
         private const val MAX_MEMORY_KB = 64 * 1024
         private const val SLOW_DECODE_MS = 20L
+
+        /** SD1：L2 命中每累计这么多次打一行 */
+        private const val L2_HIT_LOG_STEP = 25
     }
 }

@@ -1,6 +1,7 @@
 package com.fastgallery.local.data.media
 
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.image.FormatSniffer
 import java.io.File
 import java.nio.file.Files
@@ -21,10 +22,35 @@ import java.nio.file.Files
  */
 class DirectScanner {
 
-    fun scan(volume: VolumeInfo, shouldStop: () -> Boolean = { false }): List<MediaEntry> {
+    /**
+     * SD1：一次直扫的分段耗时。只用于打点（`scan.stat` / `scan.walk` / `scan.sniff`），
+     * 不参与任何业务判定；[Perf.enabled] 为 false 时全 0，调用方照旧忽略。
+     */
+    data class ScanStats(
+        val totalMs: Long,
+        val walkMs: Long,
+        val sniffMs: Long,
+        val dirs: Int,
+        val files: Int,
+        val sniffed: Int,
+    )
+
+    fun scan(
+        volume: VolumeInfo,
+        shouldStop: () -> Boolean = { false },
+        onStats: (ScanStats) -> Unit = {},
+    ): List<MediaEntry> {
         val root = File(volume.rootPath)
         if (!root.isDirectory) return emptyList()
         if (root.isNoMediaDir()) return emptyList()
+
+        // SD1 埋点：关掉打点时 timing=false，下面只多一个布尔判断，不取时间戳
+        val timing = Perf.enabled
+        val startedNanos = if (timing) System.nanoTime() else 0L
+        var sniffNanos = 0L
+        var dirs = 0
+        var files = 0
+        var sniffed = 0
 
         val result = ArrayList<MediaEntry>(512)
         // stack 里放 (目录, 相对路径, 深度)
@@ -34,6 +60,7 @@ class DirectScanner {
         while (stack.isNotEmpty()) {
             if (shouldStop()) break
             val (dir, relative, depth) = stack.removeLast()
+            dirs++
             val children = dir.listFiles() ?: continue
 
             for (child in children) {
@@ -53,7 +80,16 @@ class DirectScanner {
                     val namedVideo = !namedImage && FormatSniffer.looksLikeVideoByName(name)
                     if (!namedImage && !namedVideo) continue
                     if (child.length() <= 0L) continue
-                    val kind = FormatSniffer.sniff(child)
+                    files++
+                    val kind = if (timing) {
+                        val sniffStart = System.nanoTime()
+                        val sniffedKind = FormatSniffer.sniff(child)
+                        sniffNanos += System.nanoTime() - sniffStart
+                        sniffed++
+                        sniffedKind
+                    } else {
+                        FormatSniffer.sniff(child)
+                    }
                     if (kind == FormatSniffer.Kind.UNKNOWN) continue
                     result.add(
                         MediaEntry(
@@ -76,6 +112,24 @@ class DirectScanner {
             "P2Perf directScan volume=${volume.id} images=${result.size - videos} " +
                 "videos=$videos root=${volume.rootPath}",
         )
+        if (timing) {
+            val totalMs = (System.nanoTime() - startedNanos) / 1_000_000L
+            val sniffMs = sniffNanos / 1_000_000L
+            // walk = 遍历 + readdir + stat 的总时间（嗅探已单独计时，从总时间里扣掉）
+            val walkMs = (totalMs - sniffMs).coerceAtLeast(0L)
+            val stats = ScanStats(totalMs, walkMs, sniffMs, dirs, files, sniffed)
+            Perf.mark(
+                "scan.stat",
+                "volume" to volume.id,
+                "ms" to totalMs,
+                "walkMs" to walkMs,
+                "sniffMs" to sniffMs,
+                "dirs" to dirs,
+                "files" to files,
+                "sniffed" to sniffed,
+            )
+            onStats(stats)
+        }
         return result
     }
 

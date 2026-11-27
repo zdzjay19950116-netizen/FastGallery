@@ -11,9 +11,11 @@ import android.net.Uri
 import android.util.LruCache
 import android.util.Size
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 文件夹页的四宫格拼贴封面。
@@ -31,6 +33,12 @@ class CoverLoader(context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    /** SD1：累计解码次数。滚动 1500 个目录后这个数 ≥5000，就印证了"6000 次全图解码"的假设 */
+    private val decodeCount = AtomicInteger(0)
+
+    /** 供交接/验收直接读：本轮进程内一共解了多少张封面原图 */
+    fun decodedCount(): Int = decodeCount.get()
+
     fun clear() {
         cache.evictAll()
         Lg.i("cover cache cleared")
@@ -41,7 +49,16 @@ class CoverLoader(context: Context) {
         if (cellSize <= 0 || refs.isEmpty()) return@withContext null
         val key = buildKey(refs, cellSize)
         cache.get(key)?.let { return@withContext it }
+        // SD1：合成一段的耗时（含内部 4 次解码，解码各自另有 cover.decode）
+        val started = Perf.nowMs()
         val composed = compose(refs.take(4), cellSize)
+        Perf.mark(
+            "cover.compose",
+            "ms" to (Perf.nowMs() - started),
+            "refs" to refs.size,
+            "cell" to cellSize,
+            "ok" to (composed != null),
+        )
         if (composed != null) cache.put(key, composed)
         composed
     }
@@ -71,17 +88,32 @@ class CoverLoader(context: Context) {
     }
 
     private fun decode(ref: String, target: Int): Bitmap? = try {
+        val started = Perf.nowMs()
         val decoded = if (ref.startsWith("content://")) {
             appContext.contentResolver.loadThumbnail(Uri.parse(ref), Size(target, target), null)
         } else {
             decodeFile(ref, target)
         }
         // 视频封面（纯视频目录的拼贴）：系统缩略图拿不到时按扩展名走抽帧
-        decoded ?: if (FormatSniffer.looksLikeVideoByName(ref)) {
+        val result = decoded ?: if (FormatSniffer.looksLikeVideoByName(ref)) {
             VideoFrames.cover(appContext, ref, target)
         } else {
             null
         }
+        // SD1：单张解码耗时。只记 ≥20ms 的，另外每 500 张打一行累计次数（验证 6000 次假设）
+        val cost = Perf.nowMs() - started
+        val enablePerf = Perf.enabled
+        val total = if (enablePerf) decodeCount.incrementAndGet() else 0
+        if (enablePerf && (cost >= SLOW_COVER_DECODE_MS || total % COVER_DECODE_LOG_STEP == 0)) {
+            Perf.mark(
+                "cover.decode",
+                "ms" to cost,
+                "total" to total,
+                "target" to target,
+                "ok" to (result != null),
+            )
+        }
+        result
     } catch (oom: OutOfMemoryError) {
         Lg.e("cover decode OOM ref=$ref")
         null
@@ -128,5 +160,11 @@ class CoverLoader(context: Context) {
 
     companion object {
         private val PLACEHOLDER_COLOR = Color.parseColor("#22808080")
+
+        /** SD1：单张封面解码 ≥ 这个值才打 `cover.decode` */
+        private const val SLOW_COVER_DECODE_MS = 20L
+
+        /** SD1：累计解码次数每涨这么多打一行 `cover.decode` */
+        private const val COVER_DECODE_LOG_STEP = 500
     }
 }

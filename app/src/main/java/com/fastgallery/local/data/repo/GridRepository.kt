@@ -3,6 +3,7 @@ package com.fastgallery.local.data.repo
 import android.content.Context
 import android.os.SystemClock
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EmptyPageSource
@@ -200,11 +201,32 @@ class GridRepository(
     private fun cardItems(volume: VolumeInfo): List<MediaEntry> {
         val cached = cardScans[volume.id]
         val now = System.currentTimeMillis()
-        if (cached != null && now - cached.at < CARD_SCAN_TTL_MS) return cached.entries
-        if (!canReadAllFiles()) return emptyList()
+        if (cached != null && now - cached.at < CARD_SCAN_TTL_MS) {
+            // SD1：命中 TTL 说明这次进目录没扫盘，和"冷进目录"分开记
+            Perf.mark(
+                "grid.cardScan",
+                "volume" to volume.id,
+                "hit" to true,
+                "items" to cached.entries.size,
+                "ageMs" to (now - cached.at),
+            )
+            return cached.entries
+        }
+        if (!canReadAllFiles()) {
+            Perf.mark("grid.cardScan", "volume" to volume.id, "hit" to false, "items" to 0, "reason" to "noAllFiles")
+            return emptyList()
+        }
+        val started = Perf.nowMs()
         val entries = runCatching { directScanner.scan(volume) }.getOrDefault(emptyList())
         cardScans[volume.id] = CardScan(entries, now)
         Lg.i("P3Perf grid cardScan volume=${volume.id} items=${entries.size}")
+        Perf.mark(
+            "grid.cardScan",
+            "volume" to volume.id,
+            "hit" to false,
+            "ms" to (Perf.nowMs() - started),
+            "items" to entries.size,
+        )
         return entries
     }
 

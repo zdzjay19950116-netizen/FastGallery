@@ -3,6 +3,8 @@ package com.fastgallery.local.ui.folders
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Process as AndroidProcess
+import android.os.SystemClock
 import android.view.View
 import android.widget.RadioGroup
 import android.widget.Toast
@@ -20,6 +22,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.core.ui.applySystemBarInsets
@@ -280,9 +283,15 @@ class FoldersActivity : AppCompatActivity() {
         if (!firstRenderLogged && !state.loading) {
             firstRenderLogged = true
             binding.recycler.post {
-                Lg.i(
-                    "P2Perf firstFrameDrawn fromCache=${state.fromCache} rows=${rows.size} " +
-                        "folders=${state.groups.sumOf { it.folders.size }} images=${state.totalImages}",
+                // SD1：原来叫 P2Perf firstFrameDrawn，按 §4.1 统一成 folders.firstScreen（T2 采集点）
+                Perf.mark(
+                    "folders.firstScreen",
+                    "ms" to (SystemClock.elapsedRealtime() - AndroidProcess.getStartElapsedRealtime()),
+                    "fromCache" to state.fromCache,
+                    "rows" to rows.size,
+                    "folders" to state.groups.sumOf { it.folders.size },
+                    "images" to state.totalImages,
+                    "videos" to state.totalVideos,
                 )
             }
         }

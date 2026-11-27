@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.databinding.ItemAllPhotosBinding
 import com.fastgallery.local.databinding.ItemFolderBinding
 import com.fastgallery.local.databinding.ItemVolumeHeaderBinding
@@ -38,6 +39,34 @@ class FoldersAdapter(
     private var selectedKeys: Set<String> = emptySet()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** SD1：一次滑动发起了多少个封面请求（`cover.requests`）。只在主线程 bind 里累加 */
+    private var coverRequests = 0
+    private var coverRequestsLogged = 0
+    private var coverRequestWindowAt = 0L
+
+    /**
+     * SD1 埋点：按 1 秒窗口节流打一行。快滑时这是"几百个解码任务同时压卡"的直接证据，
+     * 只看累计数没有意义，所以窗口内计数才是 §2 T6 要的口径。
+     */
+    private fun noteCoverRequest() {
+        if (!Perf.enabled) return
+        coverRequests++
+        val now = Perf.nowMs()
+        if (coverRequestWindowAt == 0L) {
+            coverRequestWindowAt = now
+            return
+        }
+        if (now - coverRequestWindowAt < REQUEST_LOG_WINDOW_MS) return
+        Perf.mark(
+            "cover.requests",
+            "windowMs" to (now - coverRequestWindowAt),
+            "count" to (coverRequests - coverRequestsLogged),
+            "total" to coverRequests,
+        )
+        coverRequestWindowAt = now
+        coverRequestsLogged = coverRequests
+    }
 
     /** 当前可选的 key（"全部照片"不在其中） */
     fun selectableKeys(): List<String> =
@@ -175,6 +204,7 @@ class FoldersAdapter(
             binding.cover.setImageDrawable(null)
             binding.root.setOnClickListener { onCardClick(item) }
             if (item.refs.isEmpty()) return
+            noteCoverRequest()
             scope.launch {
                 val bitmap = coverLoader.load(item.refs, allPhotosCellSize)
                 if (binding.cover.tag == item.key) {
@@ -197,6 +227,7 @@ class FoldersAdapter(
             bindSelection(item)
 
             if (item.refs.isEmpty()) return
+            noteCoverRequest()
             scope.launch {
                 val bitmap = coverLoader.load(item.refs, coverCellSize)
                 if (binding.cover.tag == item.key) {
@@ -237,6 +268,9 @@ class FoldersAdapter(
 
         /** 选择态变化的局部刷新标记 */
         private val PAYLOAD_SELECTION = Any()
+
+        /** SD1：`cover.requests` 的统计窗口 */
+        private const val REQUEST_LOG_WINDOW_MS = 1000L
 
         /** 供单测复用：同一套"增删才算结构变化"的判定。返回 (被删位置, 新增位置)，不算结构变化时返回 null */
         internal fun structuralChange(old: List<String>, new: List<String>): Pair<List<Int>, List<Int>>? {

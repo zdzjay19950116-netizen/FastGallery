@@ -15,6 +15,7 @@ import android.os.storage.StorageVolume
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionGate
 import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.GalleryDatabase
@@ -287,23 +288,75 @@ class FolderRepository(
 
     private suspend fun refreshVolumeInternal(volume: VolumeInfo) {
         val started = SystemClock.elapsedRealtime()
-        val entries = withContext(Dispatchers.IO) { scanVolume(volume) }
+        // SD1 埋点：直扫的分段耗时由 DirectScanner 回调给出，这里只做汇总，不看就不记录
+        var scanStats: DirectScanner.ScanStats? = null
+        val entries = withContext(Dispatchers.IO) {
+            scanVolume(volume) { stats -> scanStats = stats }
+        }
+        scanStats?.let { stats ->
+            Perf.mark(
+                "scan.walk",
+                "volume" to volume.id,
+                "ms" to stats.walkMs,
+                "dirs" to stats.dirs,
+                "files" to stats.files,
+            )
+            Perf.mark(
+                "scan.sniff",
+                "volume" to volume.id,
+                "ms" to stats.sniffMs,
+                "files" to stats.sniffed,
+            )
+        }
+        val aggregateStarted = Perf.nowMs()
         val folders = FolderAggregator.aggregate(entries)
+        Perf.mark(
+            "scan.aggregate",
+            "volume" to volume.id,
+            "ms" to (Perf.nowMs() - aggregateStarted),
+            "entries" to entries.size,
+            "folders" to folders.size,
+        )
+        val persistStarted = Perf.nowMs()
         withContext(Dispatchers.IO) { persistFolders(volume, folders) }
+        Perf.mark(
+            "scan.persist",
+            "volume" to volume.id,
+            "ms" to (Perf.nowMs() - persistStarted),
+            "folders" to folders.size,
+        )
+        val totalMs = SystemClock.elapsedRealtime() - started
         Lg.i(
             "P2Perf volume=${volume.id} images=${entries.size} folders=${folders.size} " +
-                "ms=${SystemClock.elapsedRealtime() - started}",
+                "ms=$totalMs",
+        )
+        Perf.mark(
+            "scan.total",
+            "volume" to volume.id,
+            "ms" to totalMs,
+            "walkMs" to (scanStats?.walkMs ?: 0L),
+            "sniffMs" to (scanStats?.sniffMs ?: 0L),
+            "entries" to entries.size,
+            "folders" to folders.size,
+            "removable" to volume.isRemovable,
         )
     }
 
-    private fun scanVolume(volume: VolumeInfo): List<MediaEntry> = try {
+    private fun scanVolume(
+        volume: VolumeInfo,
+        onScanStats: (DirectScanner.ScanStats) -> Unit = {},
+    ): List<MediaEntry> = try {
         if (volume.isRemovable) {
             if (!PermissionGate.hasAllFilesAccess()) {
                 // 没有全盘权限时卡内文件读不到，UI 顶部会提示去开启（§5.5 的降级说明）
                 Lg.i("skip removable volume ${volume.id}: no all-files access")
                 emptyList()
             } else {
-                directScanner.scan(volume) { volume.id in cancelledVolumes }
+                directScanner.scan(
+                    volume,
+                    shouldStop = { volume.id in cancelledVolumes },
+                    onStats = onScanStats,
+                )
             }
         } else {
             // 图片 + 视频分两次查（Video 集合才有 DURATION）；聚合层把两份结果按目录合并
@@ -414,6 +467,15 @@ class FolderRepository(
     }
 
     private fun publish(snapshot: Snapshot, fromCache: Boolean) {
+        // SD1：发布一次快照 = UI 拿到的一屏数据，T2/T4 的分界点之一
+        Perf.mark(
+            "folders.publish",
+            "fromCache" to fromCache,
+            "folders" to snapshot.groups.sumOf { it.folders.size },
+            "images" to snapshot.totalImages,
+            "videos" to snapshot.totalVideos,
+            "volumes" to snapshot.groups.size,
+        )
         // R1：多选与删除中的状态不来自快照，发布新快照时原样带过去
         val previous = _state.value
         _state.value = FoldersUiState(

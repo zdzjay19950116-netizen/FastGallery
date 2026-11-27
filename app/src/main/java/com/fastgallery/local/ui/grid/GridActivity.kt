@@ -7,6 +7,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.widget.RadioGroup
 import android.widget.Toast
@@ -25,6 +26,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
 import com.fastgallery.local.core.ServiceLocator
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.core.ui.applySystemBarInsets
 import com.fastgallery.local.data.media.MediaItem
@@ -90,6 +92,9 @@ class GridActivity : AppCompatActivity() {
     private var pendingExternalRefresh = false
 
     private lateinit var scrollListener: RecyclerView.OnScrollListener
+
+    /** SD1：进网格页的时刻，`thumb.firstOnScreen` 用它算"从打开到首屏铺满" */
+    private val gridOpenAtMs = SystemClock.elapsedRealtime()
 
     // ------------------------------------------------------------------ P6 删除状态
 
@@ -319,6 +324,9 @@ class GridActivity : AppCompatActivity() {
             state.items.size < known -> adapter.submit(state.items, reset = true)
             state.items.size > known -> adapter.submit(state.items.subList(known, state.items.size), reset = false)
         }
+
+        // SD1：第一页刚落地时记下可见范围，等它们全部铺满就打 thumb.firstOnScreen
+        if (known == 0 && adapter.itemCount > 0) trackFirstScreenWhenLaidOut()
 
         if (pendingScrollPosition >= 0) {
             if (adapter.itemCount > pendingScrollPosition) {
@@ -750,6 +758,22 @@ class GridActivity : AppCompatActivity() {
         return first to last
     }
 
+    /**
+     * SD1 埋点：等列表真正布局出来再取可见范围（首帧后 recycler 还没有子项时重试 3 次）。
+     * 只读状态、不改布局，也不触发任何预取。
+     */
+    private fun trackFirstScreenWhenLaidOut(attempt: Int = 0) {
+        if (!Perf.enabled) return
+        binding.recycler.post {
+            if (binding.recycler.childCount > 0) {
+                val range = visibleRange()
+                adapter.trackFirstScreen(range.first, range.second, gridOpenAtMs)
+            } else if (attempt < TRACK_FIRST_SCREEN_RETRY) {
+                trackFirstScreenWhenLaidOut(attempt + 1)
+            }
+        }
+    }
+
     /** 副标题：有视频且开关打开时是"x 张 · y 视频"，否则保持原来的"x 张" */
     private fun subtitleText(): String {
         val videos = if (viewModel.showVideos) totalVideoCount else 0
@@ -788,6 +812,9 @@ class GridActivity : AppCompatActivity() {
         private const val MAX_CACHE_VIEWS = 24
         private const val STATE_FIRST_POSITION = "state_first_position"
         private const val STATE_FIRST_OFFSET = "state_first_offset"
+
+        /** SD1：首屏还没布局出来时，`thumb.firstOnScreen` 的取范围重试次数 */
+        private const val TRACK_FIRST_SCREEN_RETRY = 3
 
         fun intent(
             context: Context,

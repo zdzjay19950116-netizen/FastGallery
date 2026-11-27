@@ -1,10 +1,12 @@
 package com.fastgallery.local.ui.grid
 
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.fastgallery.local.R
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.databinding.ItemMediaBinding
 import com.fastgallery.local.image.AnimatedBadges
@@ -40,6 +42,40 @@ class GridAdapter(
     var fastScrolling: Boolean = false
     var selectionMode: Boolean = false
         private set
+
+    /**
+     * SD1：首屏铺满打点（`thumb.firstOnScreen`，§2 T5 的采集点）。
+     * 只跟**第一次**首屏：记下当时可见范围的全部 ref，谁先回来都行，全到齐打一行。
+     */
+    private var firstScreenRefs: Set<String>? = null
+    private val firstScreenFilled = HashSet<String>()
+    private var firstScreenStartMs = 0L
+    private var firstScreenLogged = false
+
+    /** GridActivity 首屏数据落地、且列表已布局后调一次 */
+    fun trackFirstScreen(first: Int, last: Int, sinceMs: Long) {
+        if (!Perf.enabled || firstScreenRefs != null) return
+        if (first < 0 || last < first) return
+        val refs = (first..last).mapNotNull { items.getOrNull(it)?.ref }.toSet()
+        if (refs.isEmpty()) return
+        firstScreenRefs = refs
+        firstScreenFilled.clear()
+        firstScreenStartMs = sinceMs
+    }
+
+    private fun noteThumbShown(ref: String) {
+        val refs = firstScreenRefs ?: return
+        if (firstScreenLogged || ref !in refs) return
+        firstScreenFilled.add(ref)
+        if (firstScreenFilled.size < refs.size) return
+        firstScreenLogged = true
+        Perf.mark(
+            "thumb.firstOnScreen",
+            "ms" to (SystemClock.elapsedRealtime() - firstScreenStartMs),
+            "cells" to refs.size,
+            "cellPx" to cellPx,
+        )
+    }
 
     fun item(position: Int): MediaItem = items[position]
 
@@ -282,6 +318,7 @@ class GridAdapter(
                 )
                 if (binding.image.tag == item.ref && bitmap != null) {
                     binding.image.setImageBitmap(bitmap)
+                    if (Perf.enabled) noteThumbShown(item.ref)
                 }
             }
         }
