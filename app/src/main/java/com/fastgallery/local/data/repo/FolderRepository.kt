@@ -23,10 +23,12 @@ import com.fastgallery.local.data.db.HiddenFolderEntity
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.media.DirectScanner
+import com.fastgallery.local.data.media.EntryMerger
 import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
+import com.fastgallery.local.data.media.VolumeScanGate
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
@@ -42,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 文件夹页唯一的数据源（§5.3 的刷新流程）：
@@ -59,6 +62,7 @@ class FolderRepository(
     private val volumeEnumerator: VolumeEnumerator,
     private val mediaStoreSource: MediaStoreSource,
     private val directScanner: DirectScanner,
+    private val scanGate: VolumeScanGate,
     private val prefs: ViewPrefs,
     private val sortPrefs: SortPrefs,
     private val onVolumeKeysEvicted: () -> Unit = {},
@@ -81,6 +85,14 @@ class FolderRepository(
 
     /** 已经拔掉的卷。扫描循环每轮检查一次，拔卡时立刻停手，避免 IOException 风暴 */
     private val cancelledVolumes: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    /**
+     * SD2 快源覆盖层：卷 ID → 用卡卷 MediaStore 推出的目录列表。
+     *
+     * 只在该卷**还没有**直扫结果落库时挂上（首次装机 / 清数据 / 刚插卡），作用是把"空态转圈"
+     * 换成"先给你目录"。段 2 直扫落库后立刻摘掉，之后一切以库为准，不用内存态骗人。
+     */
+    private val quickOverlay = ConcurrentHashMap<String, List<FolderAggregator.FolderAgg>>()
 
     private var debounceJob: Job? = null
     private var lastRefreshAt = 0L
@@ -270,7 +282,7 @@ class FolderRepository(
                 db.volumeDao().upsert(volumes.map { it.toEntity(now) })
             }
 
-            volumes.forEach { refreshVolumeInternal(it) }
+            volumes.forEach { refreshVolumeInternal(it, mountedIds) }
 
             lastRefreshAt = System.currentTimeMillis()
             val snapshot = withContext(Dispatchers.IO) { readSnapshot(mountedIds) }
@@ -286,13 +298,57 @@ class FolderRepository(
         }
     }
 
-    private suspend fun refreshVolumeInternal(volume: VolumeInfo) {
+    private suspend fun refreshVolumeInternal(volume: VolumeInfo, mountedIds: Set<String>) {
         val started = SystemClock.elapsedRealtime()
         // SD1 埋点：直扫的分段耗时由 DirectScanner 回调给出，这里只做汇总，不看就不记录
         var scanStats: DirectScanner.ScanStats? = null
+
+        // ---- SD2 段 1（快源，只对可移动卷）：卡卷 MediaStore 已有索引时，先用它把目录铺出来
+        // 目的：首次装机 / 清数据 / 刚插卡时不再对着空态转圈，3 秒内先看到目录（哪怕还要后台补）
+        var quickEntries: List<MediaEntry> = emptyList()
+        if (volume.isRemovable) {
+            val quickStarted = Perf.nowMs()
+            quickEntries = withContext(Dispatchers.IO) { quickCardEntries(volume) }
+            Perf.mark(
+                "scan.quick",
+                "volume" to volume.id,
+                "ms" to (Perf.nowMs() - quickStarted),
+                "entries" to quickEntries.size,
+            )
+            if (quickEntries.isNotEmpty()) {
+                val quickFolders = withContext(Dispatchers.Default) {
+                    FolderAggregator.aggregate(quickEntries)
+                }
+                // 只在库里还没有这张卡的行时才铺：已经有直扫结果就让它先显示，别让张数先缩后涨
+                val dbRows = withContext(Dispatchers.IO) { db.folderIndexDao().byVolume(volume.id) }
+                if (dbRows.isEmpty()) {
+                    quickOverlay[volume.id] = quickFolders
+                    publish(withContext(Dispatchers.IO) { readSnapshot(mountedIds) }, fromCache = true)
+                    Lg.i(
+                        "SD2 quick publish volume=${volume.id} entries=${quickEntries.size} " +
+                            "folders=${quickFolders.size}",
+                    )
+                } else {
+                    Lg.i("SD2 quick volume=${volume.id} skipped publish, db rows=${dbRows.size}")
+                }
+            } else {
+                // 段 1 空表（未入库 / 只部分授权）：不发布空态，静默等段 2（§4.2 第 4 条）
+                Lg.i("SD2 quick volume=${volume.id} no rows, waiting for direct scan")
+            }
+        }
+
+        // ---- SD2 段 2（慢源）：直扫（同卷串行，见 VolumeScanGate），与段 1 合并去重后再落库
         val entries = withContext(Dispatchers.IO) {
             scanVolume(volume) { stats -> scanStats = stats }
         }
+        val merged = if (volume.isRemovable) EntryMerger.merge(quickEntries, entries) else entries
+        Perf.mark(
+            "scan.merge",
+            "volume" to volume.id,
+            "quick" to quickEntries.size,
+            "direct" to entries.size,
+            "merged" to merged.size,
+        )
         scanStats?.let { stats ->
             Perf.mark(
                 "scan.walk",
@@ -309,25 +365,34 @@ class FolderRepository(
             )
         }
         val aggregateStarted = Perf.nowMs()
-        val folders = FolderAggregator.aggregate(entries)
+        val folders = FolderAggregator.aggregate(merged)
         Perf.mark(
             "scan.aggregate",
             "volume" to volume.id,
             "ms" to (Perf.nowMs() - aggregateStarted),
-            "entries" to entries.size,
+            "entries" to merged.size,
             "folders" to folders.size,
         )
-        val persistStarted = Perf.nowMs()
-        withContext(Dispatchers.IO) { persistFolders(volume, folders) }
-        Perf.mark(
-            "scan.persist",
-            "volume" to volume.id,
-            "ms" to (Perf.nowMs() - persistStarted),
-            "folders" to folders.size,
-        )
+        val quickOnly = volume.isRemovable && entries.isEmpty() && quickEntries.isNotEmpty()
+        if (quickOnly) {
+            // 直扫被权限 / IO 挡住但快源有行：不能拿空表写库（会把已经显示的目录清掉），
+            // 本次会话继续用快源覆盖层，下次刷新再试直扫
+            Lg.w("SD2 direct empty, keep quick overlay volume=${volume.id} folders=${folders.size}")
+        } else {
+            val persistStarted = Perf.nowMs()
+            withContext(Dispatchers.IO) { persistFolders(volume, folders) }
+            Perf.mark(
+                "scan.persist",
+                "volume" to volume.id,
+                "ms" to (Perf.nowMs() - persistStarted),
+                "folders" to folders.size,
+            )
+            // 段 2 已落库：摘掉覆盖层，之后一切以库为准
+            quickOverlay.remove(volume.id)
+        }
         val totalMs = SystemClock.elapsedRealtime() - started
         Lg.i(
-            "P2Perf volume=${volume.id} images=${entries.size} folders=${folders.size} " +
+            "P2Perf volume=${volume.id} images=${merged.size} folders=${folders.size} " +
                 "ms=$totalMs",
         )
         Perf.mark(
@@ -336,13 +401,26 @@ class FolderRepository(
             "ms" to totalMs,
             "walkMs" to (scanStats?.walkMs ?: 0L),
             "sniffMs" to (scanStats?.sniffMs ?: 0L),
-            "entries" to entries.size,
+            "entries" to merged.size,
+            "quick" to quickEntries.size,
             "folders" to folders.size,
             "removable" to volume.isRemovable,
         )
     }
 
-    private fun scanVolume(
+    /**
+     * SD2 段 1：卡卷 MediaStore 快源。没读权限就返回空表（由段 2 兜底，不 publish 空态）。
+     * 只读系统索引、不打开任何文件，所以比直扫快一个数量级。
+     */
+    private fun quickCardEntries(volume: VolumeInfo): List<MediaEntry> {
+        if (!PermissionGate.hasReadPermission(context)) return emptyList()
+        return runCatching {
+            mediaStoreSource.queryImages(volume) + mediaStoreSource.queryVideos(volume)
+        }.onFailure { Lg.e("SD2 quick query failed volume=${volume.id}", it) }
+            .getOrDefault(emptyList())
+    }
+
+    private suspend fun scanVolume(
         volume: VolumeInfo,
         onScanStats: (DirectScanner.ScanStats) -> Unit = {},
     ): List<MediaEntry> = try {
@@ -352,11 +430,14 @@ class FolderRepository(
                 Lg.i("skip removable volume ${volume.id}: no all-files access")
                 emptyList()
             } else {
-                directScanner.scan(
-                    volume,
-                    shouldStop = { volume.id in cancelledVolumes },
-                    onStats = onScanStats,
-                )
+                // SD2：同卷串行 —— 文件夹页与网格页共用一把锁，扫完的结果还会留在门里给后者复用
+                scanGate.scan(volume.id) {
+                    directScanner.scan(
+                        volume,
+                        shouldStop = { volume.id in cancelledVolumes },
+                        onStats = onScanStats,
+                    )
+                }
             }
         } else {
             // 图片 + 视频分两次查（Video 集合才有 DURATION）；聚合层把两份结果按目录合并
@@ -406,6 +487,34 @@ class FolderRepository(
         return buildSnapshot(volumes, rows, hidden, mountedIds, _state.value.deletingKeys)
     }
 
+    /**
+     * SD2：快源覆盖层 —— 该卷还没有直扫结果落库时，用 MediaStore 推出的目录顶上。
+     * 有覆盖层的卷，库里的旧行整段让位（不混着发，免得同一个目录冒出两张卡）。
+     */
+    private fun applyQuickOverlay(rows: List<FolderIndexEntity>): List<FolderIndexEntity> {
+        if (quickOverlay.isEmpty()) return rows
+        val overlayIds = quickOverlay.keys
+        val base = rows.filter { it.volumeId !in overlayIds }
+        val overlay = ArrayList<FolderIndexEntity>(512)
+        quickOverlay.entries.forEach { (volumeId, folders) ->
+            folders.forEach { overlay.add(it.toIndexEntity(volumeId)) }
+        }
+        return base + overlay
+    }
+
+    private fun FolderAggregator.FolderAgg.toIndexEntity(volumeId: String): FolderIndexEntity =
+        FolderIndexEntity(
+            volumeId = volumeId,
+            path = path,
+            displayName = FolderAggregator.displayNameFor(path),
+            imageCount = imageCount,
+            videoCount = videoCount,
+            coverRefs = coverRefs.joinToString("\n"),
+            latestModified = latestModified,
+            // 覆盖层是临时的，扫描时间戳记 0，不冒充已落库的行
+            scannedAt = 0L,
+        )
+
     private fun buildSnapshot(
         volumes: List<VolumeEntity>,
         rows: List<FolderIndexEntity>,
@@ -416,7 +525,7 @@ class FolderRepository(
         val hiddenKeys = hiddenRows.mapTo(HashSet(hiddenRows.size)) { "${it.volumeId}/${it.path}" }
         // R1：正在删除的目录不参与渲染。删除期间 MediaStore 会触发防抖刷新，
         // 不挡住的话"删了一半"的目录会带着剩余张数重新冒出来
-        val visibleRows = excludeDeleting(rows, deletingKeys)
+        val visibleRows = excludeDeleting(applyQuickOverlay(rows), deletingKeys)
         val groups = volumes
             .filter { it.volumeId in mountedIds }
             .sortedWith(compareBy({ if (it.isRemovable) 1 else 0 }, { it.volumeId }))
@@ -610,14 +719,12 @@ class FolderRepository(
             delay(DEBOUNCE_MS)
             if (!refreshMutex.tryLock()) return@launch
             try {
-                val volumes = withContext(Dispatchers.IO) {
+                val allVolumes = withContext(Dispatchers.IO) {
                     runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
-                }.filter { !it.isRemovable }
-                volumes.forEach { refreshVolumeInternal(it) }
+                }
+                val mounted = allVolumes.map { it.id }.toSet()
+                allVolumes.filter { !it.isRemovable }.forEach { refreshVolumeInternal(it, mounted) }
                 lastRefreshAt = System.currentTimeMillis()
-                val mounted = withContext(Dispatchers.IO) {
-                    runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
-                }.map { it.id }.toSet()
                 publish(withContext(Dispatchers.IO) { readSnapshot(mounted) }, fromCache = false)
                 Lg.i("P2Perf debouncedRefresh done ms=${sinceProcessStart()}")
             } catch (t: Throwable) {
@@ -680,6 +787,9 @@ class FolderRepository(
 
     private fun onVolumeUnmounted(volumeId: String) {
         cancelledVolumes.add(volumeId)
+        // SD2：拔掉的卡不留在门里，也不留快源覆盖层（插回来会重新扫）
+        scanGate.invalidate(volumeId)
+        quickOverlay.remove(volumeId)
         onVolumeKeysEvicted()
         scope.launch {
             withContext(Dispatchers.IO) {

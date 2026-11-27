@@ -945,3 +945,31 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - **s8（插拔卡后）未测**：`MEDIA_UNMOUNTED/MOUNTED` 是系统保护广播，`adb` 发不出去，只能人手拔插。
 - 代码未提交、未打 tag（纯埋点，是否单独 commit 由用户定）。
 - 证据 `F:\AndroidDev\logs\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`，报告 `docs/reports/SD1-基线.md` + `docs/reports/SD1交接.md`。**本轮结束，未动 SD2。**
+
+## SD2 卡卷快源 + 双源合并 + 同卷串行（2026-11-27，tag `sd2-fast`，版本 0.11.2-sd2fast / versionCode 14）
+
+### 判断
+计划书 §4.2 的四件事（快源、两段式发布、双源合并去重、同卷串行）代码全落地，60 例单测全绿；但**"卡卷 MediaStore 快源"在这台机器上一行也读不到**，所以 T1「3 秒出目录」没达成——原因是 ROM，不是代码。真正拿到的收益是"文件夹页与网格页共用同一次扫描"。
+
+### 做法
+- `VolumeInfo` 加 `mediaStoreVolumeName`（`StorageVolume.getMediaStoreVolumeName()`，取不到退 `uuid.lowercase()`；大写卷名会 `Volume not found`，实测）。
+- `MediaStoreSource` 扩到卡卷：`ref` 仍取 `DATA` 绝对路径（删除/FileProvider/查看器一行不改），`thumbUri` 存 content URI；视频带 `DURATION`；新增 `ms.query` 打点。
+- 新增 `EntryMerger`（小写全路径合并，MediaStore 行优先）+ `VolumeScanGate`（每卷一把 Mutex，结果留 60 s 可复用，锁内二次判断）。
+- `FolderRepository.refreshVolumeInternal` 两段式：段 1 快源聚合后**立刻 publish**（`fromCache=true`、不写库、挂内存覆盖层），段 2 直扫合并后写库并摘覆盖层；段 1 为 0 行不发布空态，段 2 空但段 1 有行时**不写库**（避免清空已显示目录）。
+- `GridRepository.cardItems` 改 `suspend` 走 gate，删掉自带缓存；`ServiceLocator` 注入同一实例。
+
+### 数字（同机同语料，中位）
+- 进 BIG10K：18,905 ms → **39 ms**（✅ T4 300 ms）；TTL 二次 61 ms。
+- 全部照片：19,014 ms → **322 ms**（✅ T8 1 s）。
+- 扫卡中进目录：**14,941 ms**（等锁 + 复用同一份结果，不再出现 103–135 s 并发放大）。
+- 清数据首扫：18,967 ms（SD1 原始日志 18,639 ms，同量级）；二次冷启动首屏 324 ms、后台仍全扫 18,462 ms（SD4 的活）。
+- 内置卷增量 237 ms（未改）；PSS 106.8 MB；单测 60 例 / 0 失败。
+
+### 阻塞发现：卡卷 MediaStore 对第三方不可见
+shell 侧同 URI 40,015 行、应用内只取 `_id` 0 行；同一段代码查 primary 有 1 行（临时塞图）；改 `MANAGE_EXTERNAL_STORAGE`/`READ_EXTERNAL_STORAGE` appop、重启 MediaProvider 进程均无效 → ZUI 定制 MediaProvider 静默返回空。另发现卡卷 40,015 行 `_size` 整列 NULL，旧 `size<=0` 过滤会把整卷滤空，已改为"只丢明确为 0 的行"。
+
+### 顺带更正
+SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），不是 App 出目录时间；SD1 原始日志里同样是一次 18.6 s 扫描 + 一次发布。主线程假死本轮未复现（`debuggerd` 需 root 被拒，`gfxinfo` 扫卡期连滑 12 次出 244 帧 / janky 8.6% / P90 28 ms）。
+
+### 收尾状态
+单测 `cases=60 / failed=0`；测包 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd2\`，交接 `docs/reports/SD2-交接.md`。**下一步等你定：A 按计划 SD3（索引），B 先插 SD4 的渐进发布；我倾向 B→A。**

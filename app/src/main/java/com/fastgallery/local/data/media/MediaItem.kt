@@ -8,6 +8,10 @@ package com.fastgallery.local.data.media
  * - 可移动卷上的文件没有 _ID，固定 0，靠 ref 兜底
  *
  * durationMs：视频时长（毫秒），图片恒 0；卡上视频因直扫不读时长也为 0。
+ *
+ * SD2 新增 [thumbUri]：卡卷 MediaStore 行的 content URI（可空，直扫出来的文件没有）。
+ * 本轮**没有消费方**——DecodePath 仍走文件路径，SD5 的"系统缩略图优先"才会读它；
+ * 先让它跟着条目一路带到网格层，SD5 就不用再改 MediaItem 的构造点。
  */
 data class MediaItem(
     val ref: String,
@@ -20,6 +24,7 @@ data class MediaItem(
     val mimeType: String? = null,
     val isVideo: Boolean = false,
     val durationMs: Long = 0L,
+    val thumbUri: String? = null,
 ) {
     /** 网格右下角角标：视频显示时长（未知时长时不标），图片显示格式（§7.4） */
     val badge: String? get() = if (isVideo) MediaBadges.durationLabel(durationMs) else MediaBadges.of(name, mimeType)

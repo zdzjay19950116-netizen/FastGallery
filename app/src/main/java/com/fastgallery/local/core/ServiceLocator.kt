@@ -8,6 +8,7 @@ import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
+import com.fastgallery.local.data.media.VolumeScanGate
 import com.fastgallery.local.data.prefs.DeletePrefs
 import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
@@ -65,9 +66,22 @@ object ServiceLocator {
         DeleteEngine(appContext, database, trashStore, deletePrefs)
     }
 
+    /**
+     * SD2：卡卷直扫闸门。文件夹页与网格页**必须**用同一个实例，否则"同一张卡同时只扫一次"
+     * 不成立，SD1 实测过的 103–135s 并发放大还会出现。
+     */
+    private val volumeScanGate: VolumeScanGate by lazy { VolumeScanGate() }
+
     /** P3：网格页数据源（内置卷走 MediaStore 分页，卡走直扫；P5 起按开关并入视频源） */
     val gridRepository: GridRepository by lazy {
-        GridRepository(appContext, VolumeEnumerator(appContext), DirectScanner(), viewPrefs, sortPrefs)
+        GridRepository(
+            appContext,
+            VolumeEnumerator(appContext),
+            DirectScanner(),
+            volumeScanGate,
+            viewPrefs,
+            sortPrefs,
+        )
     }
 
     val repository: FolderRepository by lazy {
@@ -77,6 +91,7 @@ object ServiceLocator {
             volumeEnumerator = VolumeEnumerator(appContext),
             mediaStoreSource = MediaStoreSource(appContext),
             directScanner = DirectScanner(),
+            scanGate = volumeScanGate,
             prefs = viewPrefs,
             sortPrefs = sortPrefs,
             onVolumeKeysEvicted = { coverLoader.clear() },

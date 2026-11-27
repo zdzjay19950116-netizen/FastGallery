@@ -17,13 +17,13 @@ import com.fastgallery.local.data.media.MergedPageSource
 import com.fastgallery.local.data.media.SnapshotPageSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
+import com.fastgallery.local.data.media.VolumeScanGate
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
 import com.fastgallery.local.delete.DeleteItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 网格页的数据入口：把"某个文件夹"或"全部照片"翻译成一条可分页的媒体源。
@@ -35,19 +35,16 @@ import java.util.concurrent.ConcurrentHashMap
  * 视频是否混排由 [ViewPrefs.showVideos] 决定（P5 的"设置可关"）：关掉时视频不只是不显示，
  * 而是根本不建那条源，万张视频的机器上也不多花一次游标查询。
  *
- * 卡上的直扫结果在内存里放 [CARD_SCAN_TTL_MS]，避免翻页/进出目录时反复扫卡。
+ * 卡上的直扫结果在 [VolumeScanGate] 里留 [CARD_SCAN_TTL_MS]，且和文件夹页共用同一把锁。
  */
 class GridRepository(
     private val context: Context,
     private val volumeEnumerator: VolumeEnumerator,
     private val directScanner: DirectScanner,
+    private val scanGate: VolumeScanGate,
     private val prefs: ViewPrefs,
     private val sortPrefs: SortPrefs,
 ) {
-
-    private data class CardScan(val entries: List<MediaEntry>, val at: Long)
-
-    private val cardScans = ConcurrentHashMap<String, CardScan>()
 
     /** 打开某个文件夹（volumeId + 相对路径）；目录已不存在时返回空源，由 UI 显示空态 */
     suspend fun folderSource(
@@ -181,7 +178,8 @@ class GridRepository(
 
     /** 插拔卡 / 从设置返回后调用，强制下次重新读卡 */
     fun invalidate() {
-        cardScans.clear()
+        // SD2：卡扫描结果已经搬到 VolumeScanGate（和文件夹页共用），这里一并清掉
+        scanGate.invalidate()
         Lg.i("grid card scan cache invalidated")
     }
 
@@ -197,28 +195,36 @@ class GridRepository(
     private fun enumerateVolumes(): List<VolumeInfo> =
         runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
 
-    /** 卡上的直扫结果（带 TTL）。没有全盘权限时返回空表，由 UI 的空态/说明条引导去授权 */
-    private fun cardItems(volume: VolumeInfo): List<MediaEntry> {
-        val cached = cardScans[volume.id]
-        val now = System.currentTimeMillis()
-        if (cached != null && now - cached.at < CARD_SCAN_TTL_MS) {
-            // SD1：命中 TTL 说明这次进目录没扫盘，和"冷进目录"分开记
+    /**
+     * 卡上的直扫结果（带 TTL）。
+     *
+     * SD2 起不再自己存一份 [cardScans]：结果放进 [VolumeScanGate]，与文件夹页共用 ——
+     * 同一张卡同一时刻只有一次扫（SD1 实测并发会把 18.7s 放大到 103–135s），
+     * 刚扫完 60 秒内进目录直接复用，不再各自扫一趟。
+     * 没有全盘权限时返回空表，由 UI 的空态/说明条引导去授权。
+     */
+    private suspend fun cardItems(volume: VolumeInfo): List<MediaEntry> {
+        if (!canReadAllFiles()) {
             Perf.mark(
                 "grid.cardScan",
                 "volume" to volume.id,
-                "hit" to true,
-                "items" to cached.entries.size,
-                "ageMs" to (now - cached.at),
+                "hit" to false,
+                "items" to 0,
+                "reason" to "noAllFiles",
             )
-            return cached.entries
-        }
-        if (!canReadAllFiles()) {
-            Perf.mark("grid.cardScan", "volume" to volume.id, "hit" to false, "items" to 0, "reason" to "noAllFiles")
             return emptyList()
         }
+        scanGate.cachedWithin(volume.id, CARD_SCAN_TTL_MS)?.let { cached ->
+            // SD1：命中说明这次进目录没扫盘，和"冷进目录"分开记
+            Perf.mark("grid.cardScan", "volume" to volume.id, "hit" to true, "items" to cached.size)
+            return cached
+        }
         val started = Perf.nowMs()
-        val entries = runCatching { directScanner.scan(volume) }.getOrDefault(emptyList())
-        cardScans[volume.id] = CardScan(entries, now)
+        val entries = runCatching {
+            scanGate.scan(volume.id, reuseTtlMs = CARD_SCAN_TTL_MS) {
+                directScanner.scan(volume)
+            }
+        }.getOrDefault(emptyList())
         Lg.i("P3Perf grid cardScan volume=${volume.id} items=${entries.size}")
         Perf.mark(
             "grid.cardScan",
@@ -243,6 +249,8 @@ class GridRepository(
         mimeType = mimeType,
         isVideo = isVideo,
         durationMs = durationMs,
+        // SD2：卡卷 MediaStore 行的 content URI，SD5 的系统缩略图快路径要用
+        thumbUri = thumbUri,
     )
 
     companion object {
