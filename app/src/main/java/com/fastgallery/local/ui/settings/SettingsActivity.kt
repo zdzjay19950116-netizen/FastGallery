@@ -124,6 +124,13 @@ class SettingsActivity : AppCompatActivity() {
             ServiceLocator.repository.setShowVideoFolders(checked)
         }
 
+        // 首屏「全部照片」卡片：纯展示口径，改完只落盘，首屏 onResume 时自己对齐
+        binding.switchShowAllPhotos.isChecked = viewPrefs.showAllPhotosCard
+        binding.switchShowAllPhotos.setOnCheckedChangeListener { _, checked ->
+            viewPrefs.showAllPhotosCard = checked
+            Lg.i("settings show all photos card=$checked")
+        }
+
         binding.sortFolderRow.setOnClickListener { showSortDialog(folder = true) }
         binding.sortGridRow.setOnClickListener { showSortDialog(folder = false) }
     }

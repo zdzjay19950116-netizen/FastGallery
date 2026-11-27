@@ -27,6 +27,18 @@ class ViewPrefs(context: Context) {
         }
 
     /**
+     * 首屏顶部的「全部照片」卡片是否显示，默认 true。
+     *
+     * 有些用户只用文件夹视角，那条横跨整行的卡片白占一块首屏高度，关掉后第一个文件夹直接顶到工具栏下面。
+     * 只是展示口径，不重扫、不影响网格页。
+     */
+    var showAllPhotosCard: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_ALL_PHOTOS_CARD, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHOW_ALL_PHOTOS_CARD, value).apply()
+        }
+
+    /**
      * SD4：最近一次**全量复核**的时间（毫秒），0 = 从没做过。
      *
      * 增量扫描的目录指纹在 FAT 上有一类漏检（"原地改内容不改 mtime"、2 秒精度窗口内删了又加），
@@ -42,6 +54,7 @@ class ViewPrefs(context: Context) {
         const val NAME = "view_prefs"
         const val KEY_SHOW_VIDEOS = "show_videos"
         const val KEY_SHOW_VIDEO_FOLDERS = "show_video_folders"
+        const val KEY_SHOW_ALL_PHOTOS_CARD = "show_all_photos_card"
         const val KEY_LAST_FULL_SCAN_AT = "last_full_scan_at"
     }
 }

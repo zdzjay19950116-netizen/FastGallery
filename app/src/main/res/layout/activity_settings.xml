@@ -77,6 +77,20 @@
                 android:text="@string/menu_show_video_folders"
                 android:textColor="@color/fg_text" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchShowAllPhotos"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:text="@string/settings_show_all_photos"
+                android:textColor="@color/fg_text" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_show_all_photos_desc"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
             <TextView
                 android:id="@+id/sortFolderRow"
                 android:layout_width="match_parent"

@@ -84,6 +84,10 @@ class FoldersActivity : AppCompatActivity() {
     private var renderedDeleting: Set<String> = emptySet()
     private var renderedShowVideos = true
 
+    /** 首屏顶部「全部照片」卡片是否显示，来自 [com.fastgallery.local.data.prefs.ViewPrefs.showAllPhotosCard] */
+    private var showAllPhotosCard = true
+    private var renderedShowAllPhotosCard = true
+
     /** 上一帧是否处于"删除中"，用来在删除结束时提示一次结果 */
     private var wasDeleting = false
 
@@ -171,8 +175,19 @@ class FoldersActivity : AppCompatActivity() {
         binding.toolbar.inflateMenu(R.menu.menu_folders)
         binding.toolbar.menu.findItem(R.id.action_show_video_folders).isChecked =
             ServiceLocator.viewPrefs.showVideoFolders
+        // 顶部「全部照片」卡片可在菜单里关掉（纯展示口径，不重扫）
+        showAllPhotosCard = ServiceLocator.viewPrefs.showAllPhotosCard
+        binding.toolbar.menu.findItem(R.id.action_show_all_photos).isChecked = showAllPhotosCard
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_show_all_photos -> {
+                    item.isChecked = !item.isChecked
+                    showAllPhotosCard = item.isChecked
+                    ServiceLocator.viewPrefs.showAllPhotosCard = item.isChecked
+                    // 列表结构变了，就地重排一次，不用等下一次刷新
+                    render(viewModel.state.value)
+                    true
+                }
                 R.id.action_show_video_folders -> {
                     item.isChecked = !item.isChecked
                     viewModel.setShowVideoFolders(item.isChecked)
@@ -248,6 +263,19 @@ class FoldersActivity : AppCompatActivity() {
         super.onResume()
         viewModel.onResume()
         refreshEmptyAction()
+        syncAllPhotosCardPref()
+    }
+
+    /**
+     * 设置页里也能改「全部照片」开关，回到首屏要自己对齐一次：
+     * 菜单勾选状态 + 列表结构（[renderRows] 用 [showAllPhotosCard] 作为缓存键的一部分）。
+     */
+    private fun syncAllPhotosCardPref() {
+        val pref = ServiceLocator.viewPrefs.showAllPhotosCard
+        if (pref == showAllPhotosCard) return
+        showAllPhotosCard = pref
+        binding.toolbar.menu.findItem(R.id.action_show_all_photos)?.isChecked = pref
+        render(viewModel.state.value)
     }
 
     override fun onDestroy() {
@@ -358,7 +386,8 @@ class FoldersActivity : AppCompatActivity() {
             renderedGroups === state.groups &&
             renderedSelection == state.selectedKeys &&
             renderedDeleting == state.deletingKeys &&
-            renderedShowVideos == state.showVideos
+            renderedShowVideos == state.showVideos &&
+            renderedShowAllPhotosCard == showAllPhotosCard
         if (structureSame) return cached!!
         val rows = buildRows(state)
         renderedRows = rows
@@ -366,6 +395,7 @@ class FoldersActivity : AppCompatActivity() {
         renderedSelection = state.selectedKeys
         renderedDeleting = state.deletingKeys
         renderedShowVideos = state.showVideos
+        renderedShowAllPhotosCard = showAllPhotosCard
         adapter.submit(rows)
         return rows
     }
@@ -417,19 +447,22 @@ class FoldersActivity : AppCompatActivity() {
     private fun buildRows(state: FoldersUiState): List<FolderListItem> {
         if (state.groups.isEmpty()) return emptyList()
         val rows = ArrayList<FolderListItem>()
-        rows.add(
-            FolderListItem.Card(
-                key = ALL_PHOTOS_KEY,
-                title = getString(R.string.all_photos),
-                // "全部照片"的张数与网格口径一致：关掉视频混排时不把视频算进去
-                count = state.totalImages,
-                videoCount = if (state.showVideos) state.totalVideos else 0,
-                refs = state.allCoverRefs,
-                allPhotos = true,
-                // SD6：缓存键要带"最新修改时间"，否则新增了更新的图，封面还挂着旧的
-                coverModified = latestModifiedOf(state),
-            ),
-        )
+        // 菜单里关掉后就不再插这张卡，第一个文件夹直接顶到最上面
+        if (showAllPhotosCard) {
+            rows.add(
+                FolderListItem.Card(
+                    key = ALL_PHOTOS_KEY,
+                    title = getString(R.string.all_photos),
+                    // "全部照片"的张数与网格口径一致：关掉视频混排时不把视频算进去
+                    count = state.totalImages,
+                    videoCount = if (state.showVideos) state.totalVideos else 0,
+                    refs = state.allCoverRefs,
+                    allPhotos = true,
+                    // SD6：缓存键要带"最新修改时间"，否则新增了更新的图，封面还挂着旧的
+                    coverModified = latestModifiedOf(state),
+                ),
+            )
+        }
         state.groups.forEach { group ->
             // R1：正在删除的文件夹不渲染（确认删除后卡片立刻消失，不等删完）
             val visible = group.folders.filter { keyOf(it) !in state.deletingKeys }

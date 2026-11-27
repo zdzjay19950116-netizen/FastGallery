@@ -45,6 +45,7 @@
     <string name="volume_header_videos">%1$s · %2$d 张 · %3$d 视频</string>
     <string name="menu_show_videos">显示视频</string>
     <string name="menu_show_video_folders">显示只有视频的文件夹</string>
+    <string name="menu_show_all_photos">显示「全部照片」</string>
     <string name="video_open_with">用其他应用打开</string>
     <string name="video_no_handler">没有可用的视频播放器，请先安装一个能播放视频的应用</string>
     <string name="video_play">播放视频</string>
@@ -165,6 +166,8 @@
     <string name="settings_sort_folder">文件夹排序</string>
     <string name="settings_sort_grid">网格排序</string>
     <string name="settings_sort_value">%1$s / %2$s</string>
+    <string name="settings_show_all_photos">首屏显示「全部照片」</string>
+    <string name="settings_show_all_photos_desc">关掉后首屏顶部那条卡片不再出现，直接从文件夹开始。</string>
     <string name="settings_section_hidden">隐藏文件夹</string>
     <string name="settings_show_hidden">显示隐藏的文件夹</string>
     <string name="settings_hidden_hint">长按任意文件夹可进入多选，批量隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
