@@ -1003,4 +1003,4 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 2. **SD2 的"卡卷 MediaStore 第三方不可见"要修正**：系统重建卡索引后，`ms.query volume=8348-141F rows=40015`、`scan.quick entries=40035 ms=1710` —— 之前的 0 行是"卡还没入库"。**SD3 应把快源重新纳入设计。**
 
 ### 收尾状态
-单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd1\`，交接 `docs/reports/SD4-交接.md`。代码未提交、未打 tag `sd4-inc`。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。
+单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd1\`，交接 `docs/reports/SD4-交接.md`。已提交 `fb05921` 并打 tag `sd4-inc`（含原先未跟踪的 `docs/refs/`）。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。
