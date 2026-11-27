@@ -972,4 +972,7 @@ shell 侧同 URI 40,015 行、应用内只取 `_id` 0 行；同一段代码查 p
 SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），不是 App 出目录时间；SD1 原始日志里同样是一次 18.6 s 扫描 + 一次发布。主线程假死本轮未复现（`debuggerd` 需 root 被拒，`gfxinfo` 扫卡期连滑 12 次出 244 帧 / janky 8.6% / P90 28 ms）。
 
 ### 收尾状态
-单测 `cases=60 / failed=0`；测包 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd2\`，交接 `docs/reports/SD2-交接.md`。**下一步等你定：A 按计划 SD3（索引），B 先插 SD4 的渐进发布；我倾向 B→A。**
+单测 `cases=60 / failed=0`；测包 27.21 MB，SHA-256 `1BE8D15138D30B73131CDCFEAEC78B5303F0F056D01BB7B9BBF305A56334E7A5`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd2\`，交接 `docs/reports/SD2-交接.md`（**§8 是给 SD4 的开工交接**）。
+
+### 下一步（已定）
+用户选定 **B → A**：下一轮先做 **SD4**（渐进发布 + 增量 + IO 配额），SD3 后置。跳级代价：SD4 要自己建 `dir_index` / `media_index` 两张表（详见 `docs/reports/SD2-交接.md` §8.2）。SD4 的 A/B 基线（18.4–19.0 s / 324 ms / 39 ms / 322 ms / 106.8 MB / 60 例）见 §8.5。

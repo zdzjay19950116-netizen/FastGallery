@@ -84,12 +84,12 @@
 
 ---
 
-## 6. 下一步（要你定，不建议我自作主张跳轮）
+## 6. 下一步（已定：B → A）
 
-- **A 按计划走 SD3**（`media_index` 文件级索引 + 键集分页）：索引建好后首屏吃库，卡卷快源能不能用不再关键；但**第一次扫卡仍是 19 s**，T1 一样不达标。
-- **B 先插 SD4 的"渐进发布"**：直扫走到一半就把已扫出的目录发上屏（依赖现有 `folder_index` 即可，不需要新表），第 1–2 秒就能看到目录，直接解决 T1 体验；SD3 再补文件级索引与整页分页。
-
-我倾向 **B → A**：T1 是本轮唯一没打下来的用户可见痛点，而它不依赖 MediaStore，也不依赖新表。
+- 用户已定：**下一轮先做 SD4**（渐进发布 + 增量 + IO 配额），SD3（文件级索引 + 键集分页）后置。
+- 理由：T1「3 秒内先出部分目录」是本轮唯一没打下来的用户可见痛点，而它不依赖 MediaStore（本机快源已确认不可用）。
+- 代价要说清：SD4 的**渐进发布**本身不需要新表，但 SD4 的**增量扫描**按计划书 §4.4 依赖 `dir_index` 与 `media_index`（这两张表本来排在 SD3）→ 跳级意味着 SD4 要自己建表，细节见 §8.2 第 1 条。
+- 给 SD4 的开工交接见下面 **§8**。
 
 ---
 
@@ -101,3 +101,65 @@ cd F:\AndroidDev\projects\FastGallery
 ```
 
 （日志里关注：`scan.quick` 行数（本机恒为 0，是"快源空转"的指纹）、`scan.gate waitMs`（串行证据）、`grid.cardScan hit=true`（复用证据）、`scan.merge quick/direct/merged`（去重等式）。）
+
+---
+
+## 8. 交接给 SD4（下一轮开工照这个走）
+
+> 这份是给**下一轮会话**看的：SD2 已经铺了什么、SD4 的六件事落在哪个文件、哪些坑不能踩、数字拿什么当 A/B 基线。
+
+### 8.1 SD2 已经铺好的地基（别重复造）
+
+| 部件 | 位置 | SD4 怎么用 |
+|---|---|---|
+| `VolumeScanGate` | `data/media/VolumeScanGate.kt`（`scan()` 在 :43） | 卡卷直扫**一律从这里进**（同卷串行 + 60 s 结果复用）；改 `DirectScanner` 时不要绕过它另起一路扫 |
+| `quickOverlay` + `applyQuickOverlay()` | `FolderRepository.kt:95`（字段）、`buildSnapshot` 前调用 | **"先发一半、不写库"的现成机制**。渐进发布可以直接套：扫到 N 个目录就更新覆盖层 → `publish(fromCache=true)`；扫完再 `persistFolders` 落库并摘掉覆盖层 |
+| `refreshVolumeInternal` 两段式 | `FolderRepository.kt:301` | 渐进发布的 200 ms 节流发布就加在**段 2 直扫循环**里；段 1 快源在本机恒空，不要指望它 |
+| `Perf` 打点 `ms.query` / `scan.quick` / `scan.merge` / `scan.gate` | `MediaStoreSource` / `FolderRepository` / `VolumeScanGate` | 改扫描器时**别删** `scan.walk` / `scan.sniff`，A/B 要同一口径；新增点（如 `CardIo.peak`）要写进交接 |
+| `MediaEntry.path` / `thumbUri`、`MediaItem.thumbUri` | 已就位 | 写索引时直接带 `path`，不要再加同义字段 |
+
+### 8.2 SD4 六件事的落点
+
+1. **目录级增量（跳级代价，必须自己建两张表）**
+   - `dir_index(volumeId, path, mtime, fileCount, dirCount, lastScanAt)`，主键 `(volumeId, path)`；
+   - `media_index(volumeId, path, size, modified, mime, folderPath)`，主键 `(volumeId, path)` —— 只存"要不要 sniff"的最小集合；
+   - 迁移写进 `data/db/GalleryDatabase.kt`（plan §8 有位置），必须"旧库原地升级、空表现建"两条都测；**不许 drop `folder_index`**。
+   - 坑（plan 已注、这台机器同样适用）：exFAT 目录 mtime 精度 2 s、"原地改内容不改 mtime" → 必须**同时**校验 `fileCount` 与 `dirCount`；保留"重建索引"全量复核入口（`lastFullScanAt`）。
+2. **`VolumeEntity.lastScanAt` 用起来**：现在这个字段每次刷新都会被写成"刷新时间"，要让"指纹校验通过"也算一次写入，否则 `now - lastScanAt < 10min` 这个窗口永远命中不了。冷启动走"只 readdir 不 stat"时要和全量扫描分开记日志。
+3. **渐进发布 + 进度**
+   - `FoldersUiState`（`FoldersUiState.kt:21`）加 `scanProgress`；扫描侧每 200 ms 节流发布一次；结束/失败/拔卡立刻清空。
+   - UI 只加"顶部一条细进度条 + 正在扫描 SD 卡 · 已发现 N 个文件夹"，**不改版式**（SD4 红线）。
+   - 坑：`scripts\sd1-baseline.ps1` 的 s34/s6 是靠卡片文字（`BIG10K`、`全部照片`）定位点击的，进度条别做成能挡点击的全屏层。
+4. **`CardIo` 配额**（新建 `data/media/CardIo.kt`）：卡卷"扫描 1 / 缩略图 2 / 封面 2 / 预取 1"，**总 in-flight ≤4**；`ThumbnailLoader` / `CoverLoader` / `DirectScanner` 全部从它取令牌；打 `CardIo.peak` 证明峰值 ≤4。
+   - 本轮**只装令牌、不改解码算法**（封面落盘/限流是 SD6 的活，别越界）。
+5. **线程优先级 + yield**：`DirectScanner.scan`（`DirectScanner.kt:38`）降到 `Process.THREAD_PRIORITY_BACKGROUND`，每 50 个目录 `yield()`；`shouldStop` 语义（拔卡/取消）不能变。
+6. **`FolderAggregator.aggregate`（:34）单遍取 top4**：输出必须与旧实现**逐字段一致**，补一个"新旧实现对照"单测（随机 1000 个目录 × 4 封面）。
+
+### 8.3 不能破坏的东西（SD4 回归红线）
+
+- **删除链路**：`ref` 仍是绝对路径；`DeleteEngine` / `FileProvider` / 查看器一行不改。
+- **`VolumeScanGate` 的复用语义**：`GridRepository.cardItems`（:206）靠它"扫完 60 s 内复用"。渐进发布若改变"何时算扫完"，要同步 gate 落结果的时机，否则进目录会拿到半份结果。
+- **"段 2 空但段 1 有行 → 不写库"**：SD2 定下的规则，别在增量里改成照写，否则一次权限异常就能把目录清空。
+- 60 例单测继续全绿；掉帧红线（同手势 A/B，不许比基线更差）；不出 INTERNET；不加常驻 Service；不改分页键。
+
+### 8.4 采集脚本要同步（不然数字会"看起来变好"）
+
+- s1/s2 的"刷新完成"信号是 `folders.publish fromCache=false`。渐进发布会**多出多次** `fromCache=true`（脚本不会误判）；但如果你扫完时不再发 `fromCache=false`，脚本会等满 420 s。**改发布口径必须同时改脚本**。
+- 建议新增两个场景：`s9`（指纹命中的二次冷启动，验 `scan.total ≤5 s`）、`s10`（新增 100 张后增量，验 `≤2 s`）。
+
+### 8.5 SD4 的 A/B 基线（本轮数字，直接拿去比）
+
+| 指标 | 本轮值（中位） |
+|---|---|
+| `scan.total`（卡卷全扫） | 18.4–19.0 s（walk 6.6–6.7 s / sniff 11.8–12.0 s） |
+| 首屏出 1504 目录（吃库） | 324 ms |
+| 进 BIG10K 首屏（复用） | 39 ms |
+| 全部照片首屏 | 322 ms |
+| PSS | 106.8 MB |
+| 单测 | 60 例 / 0 失败 |
+
+注意：**"只 walk 就要 6.6 s"** —— 所以 T3「新增 100 张 ≤2 s」不可能靠"扫一遍再算差"，只能靠"只 readdir 少数目录 + 命中 `media_index` 不 sniff"；这条要当成 SD4 的设计前提。
+
+### 8.6 开工第一步（沿用前两轮的协议）
+
+读 plan §4.4 + 本交接 → 出"新建/修改文件清单（每条一句话）"→ 等用户回"可以"→ 再动代码 → 收尾 `commit` + `tag sd4-inc`、更新 `docs/progress.md`、写 `docs/reports/SD4-交接.md`。
