@@ -44,9 +44,19 @@ class CoverLoader(
     private val thumbSource: ThumbSource = ThumbSource(context),
     /** SD6：磁盘层。写的是拼好的成品图，读回来只是一次 BitmapFactory */
     private val disk: ThumbDiskCache = ThumbDiskCache(File(context.cacheDir, DISK_DIR_NAME), DISK_MAX_BYTES),
+    /** SD7：目录级 96px 兜底图（`mini_thumb` 的内存副本）。null = 未启用，行为与 SD6 完全一致 */
+    private val miniThumbs: MiniThumbStore? = null,
 ) {
 
     private val cache = object : LruCache<String, Bitmap>(cacheSizeKb()) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+
+    /**
+     * SD7：过渡帧专用小缓存（6MB）。96px/张 ≈ 18KB，能放 300 多张；
+     * **绝不放 646px 的放大结果**（那会把 6MB 用 4 张就撑满，且与成品 L1 混淆）。
+     */
+    private val miniCache = object : LruCache<String, Bitmap>(MINI_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
@@ -74,6 +84,10 @@ class CoverLoader(
     private val diskHits = AtomicInteger()
     private val misses = AtomicInteger()
 
+    /** SD7：过渡帧命中数 / blob 解不开的次数（`cover.stats` 里一眼能看出 MiniThumb 到底有没有用） */
+    private val miniHits = AtomicInteger()
+    private val miniFails = AtomicInteger()
+
     /** SD6：每张封面走的是 ①②③④ 哪条路（`cover.paths` 的分母） */
     private val pathCounts = ConcurrentHashMap<ThumbSource.Path, AtomicInteger>()
 
@@ -82,6 +96,7 @@ class CoverLoader(
 
     fun clear() {
         cache.evictAll()
+        miniCache.evictAll()
         Lg.i("cover cache cleared")
     }
 
@@ -130,18 +145,48 @@ class CoverLoader(
     /**
      * 单图铺满整卡（phase1）：只解 refs[0]，目标 2×格子宽，允许用不达标的内嵌缩略图。
      * **不写磁盘** —— 它只是"停手后几十毫秒内的过渡帧"，成品是四宫格；写盘会把 150MB 预算吃掉一半。
+     *
+     * SD7：多一个 [miniBytes]（目录级 96px，来自 `mini_thumb`）。命中顺序是
+     * 成品 L1（`s#` 键）→ 过渡帧档（`m#` 键）→ 96px blob → 读卡解码。
+     * 96px 只进 [miniCache]、**不进 [cache]、不写盘**，四宫格那条链路一个字没变。
      */
-    suspend fun loadSingle(ref: String, cellSize: Int, modified: Long, removable: Boolean): Bitmap? {
+    suspend fun loadSingle(
+        ref: String,
+        cellSize: Int,
+        modified: Long,
+        removable: Boolean,
+        miniBytes: ByteArray? = null,
+    ): Bitmap? {
         if (cellSize <= 0 || ref.isBlank()) return null
         val key = coverKey(MODE_SINGLE, listOf(ref), cellSize, modified)
         cache.get(key)?.let {
             noteMemHit()
             return it
         }
+        val miniKey = miniKey(ref, cellSize, modified)
+        miniCache.get(miniKey)?.let {
+            noteMiniHit()
+            return it
+        }
         return withContext(laneOf(removable)) {
             cache.get(key)?.let {
                 noteMemHit()
                 return@withContext it
+            }
+            miniCache.get(miniKey)?.let {
+                noteMiniHit()
+                return@withContext it
+            }
+            // SD7：先试 2KB 的 blob（≈0.2–0.5ms），省掉一次读卡 + 646px 解码
+            if (miniBytes != null) {
+                val mini = MiniThumb.decode(miniBytes)
+                if (mini != null) {
+                    miniCache.put(miniKey, mini)
+                    noteMiniHit()
+                    Perf.mark("cover.mini", "kb" to (miniBytes.size / 1024), "px" to maxOf(mini.width, mini.height))
+                    return@withContext mini
+                }
+                miniFails.incrementAndGet()
             }
             misses.incrementAndGet()
             val bitmap = decodeOne(ref, cellSize * 2, removable, coarse = true)
@@ -150,13 +195,20 @@ class CoverLoader(
         }
     }
 
+    /** SD7：给 Adapter 用 —— 一次哈希查表，主线程可调用（不查库、不读盘） */
+    fun miniBytes(volumeId: String, path: String, modified: Long): ByteArray? =
+        miniThumbs?.get(volumeId, path, modified)
+
     /** 内存里现成的四宫格（滚动中不发起解码，只吃这个） */
     fun peek(refs: List<String>, cellSize: Int, modified: Long): Bitmap? =
         if (cellSize <= 0 || refs.isEmpty()) null else cache.get(coverKey(MODE_GRID, refs, cellSize, modified))
 
-    /** 内存里现成的粗版整卡图（滚动中不发起解码，只吃这个） */
-    fun peekSingle(ref: String, cellSize: Int, modified: Long): Bitmap? =
-        if (cellSize <= 0 || ref.isBlank()) null else cache.get(coverKey(MODE_SINGLE, listOf(ref), cellSize, modified))
+    /** 内存里现成的粗版整卡图（滚动中不发起解码，只吃这个）；SD7 起连 96px 过渡帧档一起查 */
+    fun peekSingle(ref: String, cellSize: Int, modified: Long): Bitmap? {
+        if (cellSize <= 0 || ref.isBlank()) return null
+        val key = coverKey(MODE_SINGLE, listOf(ref), cellSize, modified)
+        return cache.get(key) ?: miniCache.get(miniKey(ref, cellSize, modified))
+    }
 
     /** 命中率 + 体积，`onDestroy` 时打一行（验收要写进 docs） */
     fun statsLine(): String = buildString {
@@ -164,9 +216,16 @@ class CoverLoader(
         append(" disk=").append(diskHits.get())
         append(" miss=").append(misses.get())
         append(" decoded=").append(decodeCount.get())
+        append(" mini=").append(miniHits.get())
+        append(" miniFail=").append(miniFails.get())
         append(" l1Cnt=").append(cache.size())
         append(" l2Kb=").append(disk.sizeBytes() / 1024)
         append(" l2Files=").append(disk.entryCount())
+    }
+
+    private fun noteMiniHit() {
+        val hits = miniHits.incrementAndGet()
+        if (Perf.enabled && hits % HIT_LOG_STEP == 0) Perf.mark("cover.minihit", "hits" to hits)
     }
 
     private fun noteMemHit() {
@@ -345,6 +404,15 @@ class CoverLoader(
         /** 缓存键的两档形态 */
         const val MODE_GRID = "g"
         const val MODE_SINGLE = "s"
+
+        /** SD7：96px 过渡帧的独立键前缀（SD6 交接 §3.1 点名要求用 `m#`，别和 323px 四宫格串） */
+        const val MODE_MINI = "m"
+
+        /** SD7：过渡帧内存档 6MB（96px RGB_565 ≈18KB/张） */
+        private const val MINI_CACHE_KB = 6 * 1024
+
+        internal fun miniKey(ref: String, cellSize: Int, modified: Long): String =
+            coverKey(MODE_MINI, listOf(ref), cellSize, modified)
 
         /**
          * 缓存键：`模式#列宽#refs 的 hash#maxModified`（纯函数，单测钉住）。

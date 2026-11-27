@@ -90,4 +90,35 @@ class CoverKeyTest {
         assertTrue(name, Regex("[0-9a-f]{16}\\.webp").matches(name))
         assertEquals(name, CoverLoader.diskFileName(CoverLoader.coverKey(CoverLoader.MODE_GRID, refs, 320, 1700000000L)))
     }
+
+    // ------------------------------------------------------------ SD7：96px 过渡帧档
+
+    @Test
+    fun miniKey_hasItsOwnPrefixAndIsolatedFromSingleAndGrid() {
+        // SD6 交接 §3.1 点名要求：96px 兜底帧必须走 `m#` 独立键，
+        // 否则一张 96px 的糊图会顶替掉 646px 的粗版整卡图 / 323px 的四宫格
+        val ref = refs.first()
+        val mini = CoverLoader.miniKey(ref, 320, 1700000000L)
+        assertTrue("键必须以 m# 开头，实际=$mini", mini.startsWith("${CoverLoader.MODE_MINI}#"))
+        assertNotEquals(CoverLoader.coverKey(CoverLoader.MODE_SINGLE, listOf(ref), 320, 1700000000L), mini)
+        assertNotEquals(CoverLoader.coverKey(CoverLoader.MODE_GRID, listOf(ref), 320, 1700000000L), mini)
+    }
+
+    @Test
+    fun miniKey_tracksCellSizeAndModified() {
+        // 换列数 / 目录换图后，旧的 96px 也必须失效（不然会把旧图贴在新目录上）
+        val ref = refs.first()
+        assertNotEquals(
+            CoverLoader.miniKey(ref, 320, 1700000000L),
+            CoverLoader.miniKey(ref, 360, 1700000000L),
+        )
+        assertNotEquals(
+            CoverLoader.miniKey(ref, 320, 1700000000L),
+            CoverLoader.miniKey(ref, 320, 1700000001L),
+        )
+        assertEquals(
+            CoverLoader.miniKey(ref, 320, 1700000000L),
+            CoverLoader.miniKey(ref, 320, 1700000000L),
+        )
+    }
 }

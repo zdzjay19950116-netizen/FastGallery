@@ -23,8 +23,11 @@ import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.db.HiddenFolderEntity
 import com.fastgallery.local.data.db.MediaIndexDao
+import com.fastgallery.local.data.db.MiniThumbDao
+import com.fastgallery.local.data.db.MiniThumbEntity
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
+import com.fastgallery.local.data.media.CardIo
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EntryMerger
 import com.fastgallery.local.data.media.MediaEntry
@@ -40,6 +43,11 @@ import com.fastgallery.local.data.media.VolumeScanGate
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.prefs.SortPrefs
 import com.fastgallery.local.data.prefs.ViewPrefs
+import com.fastgallery.local.image.FormatSniffer
+import com.fastgallery.local.image.MiniThumb
+import com.fastgallery.local.image.MiniThumbStore
+import com.fastgallery.local.image.ThumbRequest
+import com.fastgallery.local.image.ThumbSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,9 +56,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -77,6 +87,14 @@ class FolderRepository(
     private val dirIndexDao: DirIndexDao,
     /** SD4：文件级索引 */
     private val mediaIndexDao: MediaIndexDao,
+    /** SD7：目录级 96px 兜底图（`mini_thumb`） */
+    private val miniThumbDao: MiniThumbDao,
+    /** SD7：兜底图的内存副本；null = 功能关闭，行为与 SD6 完全一致 */
+    private val miniThumbs: MiniThumbStore? = null,
+    /** SD7：补生成用的解码器（①系统缩略 → ②EXIF 内嵌 → ③ImageDecoder，不兜底整图） */
+    private val thumbSource: ThumbSource? = null,
+    /** SD7：补生成走 `CardIo` 的 PREFETCH 牌，不跟扫描/缩略图/封面抢名额 */
+    private val cardIo: CardIo? = null,
     private val onVolumeKeysEvicted: () -> Unit = {},
 ) {
 
@@ -110,6 +128,8 @@ class FolderRepository(
     private var lastOverlayPublishAt = 0L
 
     private var debounceJob: Job? = null
+    /** SD7：补生成 96px 兜底图的后台任务（一次只跑一轮，新扫描会把它换掉） */
+    private var miniJob: Job? = null
     private var lastRefreshAt = 0L
     private var observerRegistered = false
     private var receiverRegistered = false
@@ -147,6 +167,8 @@ class FolderRepository(
                 "P2Perf cacheFirstScreen ms=${sinceProcessStart()} cacheReadMs=$cacheReadMs " +
                     "folders=${snapshot.groups.sumOf { it.folders.size }} images=${snapshot.totalImages}",
             )
+            // SD7：兜底图的内存副本在首屏之后灌（3–5MB / 1500 行，不能让首帧等它）
+            loadMiniThumbs()
             refreshAll()
         }
     }
@@ -167,8 +189,11 @@ class FolderRepository(
                 db.withTransaction {
                     db.dirIndexDao().deleteAll()
                     db.mediaIndexDao().deleteAll()
+                    // SD7：96px 兜底图一并作废（它们的 srcModified 会跟着新索引一起重来）
+                    db.miniThumbDao().deleteAll()
                 }
             }
+            miniThumbs?.clear()
             scanGate.invalidate()
             prefs.lastFullScanAt = 0L
             Lg.i("SD4 rebuildIndex: 索引已清空，开始全量重扫")
@@ -494,6 +519,8 @@ class FolderRepository(
             "sniffed" to (scanStats?.sniffed ?: 0),
         )
         clearScanProgress()
+        // SD7：扫完之后补 96px 兜底图（只在卡卷；单轮 60 个目录，走 PREFETCH 牌）
+        if (volume.isRemovable && !quickOnly) scheduleMiniThumbs(volume.id, folders)
     }
 
     /**
@@ -829,6 +856,115 @@ class FolderRepository(
         }
     }
 
+    // ------------------------------------------------------------------ SD7 96px 兜底图
+
+    /** 冷启动把 `mini_thumb` 整表灌进内存（1500 行 / 3–5MB；在首屏之后、扫描之前） */
+    private suspend fun loadMiniThumbs() {
+        val store = miniThumbs ?: return
+        val started = Perf.nowMs()
+        val rows = withContext(Dispatchers.IO) {
+            runCatching { miniThumbDao.all() }.getOrDefault(emptyList())
+        }
+        store.load(rows)
+        Perf.mark("mini.load", "ms" to (Perf.nowMs() - started), "rows" to rows.size, "kb" to (rows.sumOf { it.bytes.size } / 1024))
+    }
+
+    /**
+     * SD7：补生成"没有 / 已过期"的目录兜底图（用户选 B：每个目录一张 96px）。
+     *
+     * 三条约束（都是硬红线）：
+     * 1. **不抢卡**：走 `CardIo.Kind.PREFETCH`（1 张牌），和扫描/缩略图/封面共用总闸；
+     * 2. **不阻塞首屏**：挂在扫描**之后**的独立协程里，每生成一张 `yield()` 一次；
+     * 3. **切片推进**：一次 40 个目录、切完停 120ms，单轮最多 [MINI_MAX_PER_PASS] 个；
+     *    剩下的下次扫描/下次启动继续补。幂等 —— 靠 `srcModified` 判断，补过的直接跳过。
+     *
+     * 实测（本机 FGSD 语料）：解码 96px + WebP 编码合计 ≈7.5ms/目录、平均 0.87KB/张，
+     * 所以 1512 个目录全量也就 ≈11s 的卡 IO，摊到多轮里完全不占用户时间。
+     */
+    private fun scheduleMiniThumbs(volumeId: String, folders: List<FolderAggregator.FolderAgg>) {
+        val store = miniThumbs ?: return
+        val source = thumbSource ?: return
+        miniJob?.cancel()
+        miniJob = scope.launch {
+            val known = withContext(Dispatchers.IO) {
+                runCatching { miniThumbDao.byVolume(volumeId) }.getOrDefault(emptyList())
+            }.associateBy { it.path }
+            val todo = folders.asSequence()
+                .filter { it.coverRefs.isNotEmpty() && it.imageCount > 0 }
+                .filter { agg ->
+                    val row = known[agg.path]
+                    row == null || row.srcModified != agg.latestModified
+                }
+                .toList()
+            if (todo.isEmpty()) return@launch
+            val started = SystemClock.elapsedRealtime()
+            var ok = 0
+            var failed = 0
+            var bytes = 0L
+            var handled = 0
+            for (slice in todo.chunked(MINI_SLICE)) {
+                if (!isActive || volumeId in cancelledVolumes || handled >= MINI_MAX_PER_PASS) break
+                for (agg in slice) {
+                    if (!isActive || volumeId in cancelledVolumes) break
+                    val ref = agg.coverRefs.first()
+                    val request = ThumbRequest(
+                        ref = ref,
+                        modified = agg.latestModified,
+                        isRemovable = true,
+                        isVideo = FormatSniffer.looksLikeVideoByName(ref),
+                        name = ref.substringAfterLast('/'),
+                    )
+                    val decoded = runCatching {
+                        if (cardIo != null) {
+                            cardIo.with(CardIo.Kind.PREFETCH) {
+                                source.decode(request, MiniThumb.TARGET_PX, coarseEmbedded = true, lastResortFullDecode = false)
+                            }
+                        } else {
+                            source.decode(request, MiniThumb.TARGET_PX, coarseEmbedded = true, lastResortFullDecode = false)
+                        }
+                    }.getOrNull()
+                    val bitmap = decoded?.bitmap
+                    if (bitmap == null) {
+                        failed++
+                        continue
+                    }
+                    val encoded = MiniThumb.encode(bitmap)
+                    bitmap.recycle()
+                    if (encoded == null) {
+                        failed++
+                        continue
+                    }
+                    val entity = MiniThumbEntity(
+                        volumeId = volumeId,
+                        path = agg.path,
+                        bytes = encoded,
+                        srcRef = ref,
+                        srcModified = agg.latestModified,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                    runCatching { withContext(Dispatchers.IO) { miniThumbDao.upsert(listOf(entity)) } }
+                    store.put(entity)
+                    ok++
+                    bytes += encoded.size
+                    yield()
+                }
+                handled += slice.size
+                // 切与切之间让出卡（扫描/缩略图/封面随时可能插进来）
+                delay(MINI_SLICE_PAUSE_MS)
+            }
+            Perf.mark(
+                "mini.gen",
+                "volume" to volumeId,
+                "ms" to (SystemClock.elapsedRealtime() - started),
+                "ok" to ok,
+                "failed" to failed,
+                "kb" to (bytes / 1024),
+                "todo" to todo.size,
+                "handled" to handled,
+            )
+        }
+    }
+
     // ------------------------------------------------------------------ 读缓存
 
     private suspend fun readSnapshot(mountedIds: Set<String>): Snapshot {
@@ -1019,6 +1155,12 @@ class FolderRepository(
                     }
                     Lg.i("SD4 index removed with folder volume=$volumeId path=$path dirs=${gone.size}")
                 }
+                // SD7：96px 兜底图跟着目录一起删，别留一张属于已删目录的旧图
+                if (miniThumbs != null) {
+                    miniThumbDao.deleteFolders(volumeId, gone.ifEmpty { listOf(path) })
+                    miniThumbs.remove(volumeId, path)
+                    gone.forEach { miniThumbs.remove(volumeId, it) }
+                }
             }.onFailure {
                 Lg.w("R1 index row delete failed volume=$volumeId path=$path ${it.message}")
             }
@@ -1169,8 +1311,11 @@ class FolderRepository(
                     // SD4：拔卡的索引一起清，插回来是第一轮全量
                     db.dirIndexDao().deleteVolume(volumeId)
                     db.mediaIndexDao().deleteVolume(volumeId)
+                    // SD7：96px 兜底图同理（卡拔了那些图也不该再被贴出来）
+                    db.miniThumbDao().deleteVolume(volumeId)
                 }
             }
+            miniThumbs?.removeVolume(volumeId)
             val mounted = withContext(Dispatchers.IO) {
                 runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
             }.map { it.id }.toSet()
@@ -1215,6 +1360,15 @@ class FolderRepository(
 
         /** 批量 upsert 的行数（单事务内多批） */
         private const val ROW_CHUNK = 1000
+
+        /** SD7：补生成 96px 兜底图的切片（40 个目录 ≈ 300ms 卡 IO，切完停一下让别人插队） */
+        private const val MINI_SLICE = 40
+
+        /** 切片之间的让路窗口 */
+        private const val MINI_SLICE_PAUSE_MS = 120L
+
+        /** 单轮最多补这么多（1512 个目录分 3–4 轮补满；避免一次启动把卡占满 10 秒） */
+        private const val MINI_MAX_PER_PASS = 600
     }
 }
 

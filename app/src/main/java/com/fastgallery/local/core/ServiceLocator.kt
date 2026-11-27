@@ -20,6 +20,7 @@ import com.fastgallery.local.delete.TrashStore
 import com.fastgallery.local.image.AnimatedBadges
 import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.CoverLoader
+import com.fastgallery.local.image.MiniThumbStore
 import com.fastgallery.local.image.ThumbSource
 import com.fastgallery.local.image.ThumbnailLoader
 
@@ -60,7 +61,12 @@ object ServiceLocator {
     private val directScanner: DirectScanner by lazy { DirectScanner(cardIo) }
 
     /** SD6：封面三层缓存（内存 24MB + `cacheDir/covers` 150MB + 解码），解码复用同一个 [thumbSource] */
-    val coverLoader: CoverLoader by lazy { CoverLoader(appContext, cardIo, thumbSource) }
+    val coverLoader: CoverLoader by lazy {
+        CoverLoader(appContext, cardIo, thumbSource, miniThumbs = miniThumbStore)
+    }
+
+    /** SD7：目录级 96px 兜底图的内存副本（与 [coverLoader]、[repository] 共用同一份） */
+    val miniThumbStore: MiniThumbStore by lazy { MiniThumbStore() }
 
     /** SD5：解码顺序（①系统缩略图 ②JPEG 内嵌 ③ImageDecoder ④BitmapFactory）只在这里建一次 */
     val thumbSource: ThumbSource by lazy { ThumbSource(appContext) }
@@ -111,6 +117,10 @@ object ServiceLocator {
             sortPrefs = sortPrefs,
             dirIndexDao = database.dirIndexDao(),
             mediaIndexDao = database.mediaIndexDao(),
+            miniThumbDao = database.miniThumbDao(),
+            miniThumbs = miniThumbStore,
+            thumbSource = thumbSource,
+            cardIo = cardIo,
             onVolumeKeysEvicted = { coverLoader.clear() },
         )
     }

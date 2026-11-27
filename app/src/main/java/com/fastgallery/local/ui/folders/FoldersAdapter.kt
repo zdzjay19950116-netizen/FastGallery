@@ -402,16 +402,20 @@ class FoldersAdapter(
             noteCoverRequest()
         }
 
-        /** 第一段：refs[0] 铺满整卡。目标 ≤50ms（只读 APP1 内嵌缩略图） */
+        /** 第一段：refs[0] 铺满整卡。目标 ≤50ms（只读 APP1 内嵌缩略图）。
+         *  SD7：库里已有该目录的 96px blob 时，先解那 2KB（≈0.3ms），不用读卡 */
         suspend fun loadSinglePhase() {
             val item = card ?: return
             if (phase >= 1 || view.tag != item.key) return
             if (requestAt == 0L) beginRequest()
-            val single = coverLoader.loadSingle(item.refs.first(), cellSize, item.coverModified, item.isRemovable)
+            val mini = coverLoader.miniBytes(item.volumeId, item.path, item.coverModified)
+            val single = coverLoader.loadSingle(
+                item.refs.first(), cellSize, item.coverModified, item.isRemovable, mini,
+            )
             if (view.tag == item.key && single != null) {
                 view.setImageBitmap(single)
                 phase = 1
-                logFirst("single")
+                logFirst(if (mini != null) "mini" else "single")
             }
         }
 

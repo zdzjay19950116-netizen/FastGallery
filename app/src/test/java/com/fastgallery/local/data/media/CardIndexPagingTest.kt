@@ -96,6 +96,13 @@ class CardIndexPagingTest {
     }
 
     @Test
+    fun nullCursor_isFirstPage() {
+        // 第一页没有游标：任何行都算"之后"，SQL 侧对应 `:afterModified IS NULL`
+        assertTrue(CardIndexPageSource.afterCursor(100L, "/s/F0001/a.jpg", null))
+        assertTrue(CardIndexPageSource.afterCursor(0L, "/s/F0001/z.jpg", null))
+    }
+
+    @Test
     fun sameSecondCardCursor_usesPathTieBreak() {
         val cursor = MediaCursor(100L, 0L, "/s/F0001/m.jpg")
         assertTrue(CardIndexPageSource.afterCursor(100L, "/s/F0001/a.jpg", cursor))

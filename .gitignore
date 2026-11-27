@@ -10,3 +10,5 @@ captures/
 *.keystore
 keystore.properties
 .DS_Store
+
+hs_err_pid*.log

@@ -113,14 +113,36 @@
               CoverLoader      ← 磁盘缓存 + CardIo 配额 + 滚动门控
 ```
 
+**SD7 收口时按实现后的真实状态回填（和上面这张图的差异都在这里，别按图去看代码）**
+
+```
+卡卷数据源（SD2 的"快源"降级，SD3 换权威）
+  MediaStoreSource ──（卡卷行在本机 ZUI MediaProvider 上时有时无）──┐
+  DirectScanner    ──（目录级增量：FULL / INCREMENTAL / pruneTo / scanFolder）──┴─→ dir_index + media_index（Room v5）
+        ↑ 不碰数据库（SD4 改的），指纹判定在 ScanDecision，落库走 FolderRepository.persistScanIndex 单事务
+                                         │
+   FolderRepository ── 渐进 publish（scanProgress 进度条）+ verifyFast 10 分钟快速窗口 + 整卷跳过
+   GridRepository   ── CardIndexPageSource（keyset：`(modified DESC, path DESC)`，一次磁盘遍历都不做）
+                        · 进目录：pageByFolder   · 全部照片：pageByVolume（新增 idx_media_time）
+   ThumbnailLoader  ── ThumbSource：① thumbUri → ② EXIF 内嵌 → ③ ImageDecoder → ④ BitmapFactory
+                        · 两段式：phase1(SMALL/160px) 先铺格 → 停手 150ms 后 phase2(EXACT/列宽) 替换
+                        · L2 512MB + thumbs_small 30MB，pinned 保留集；线程道 primary4/removable2/small2/exact1/prefetch1
+   CoverLoader      ── 三层：L1 24MB LruCache + L2 `cacheDir/covers` 150MB + 解码走 ThumbSource（封面关 ④）
+                        · 卡 2 / 内置 4，从 CardIo 取 COVER 牌；滚动中不发解码，IDLE+120ms 两波批量
+```
+
+> 与计划的偏差（已写入 `docs/reports/SD2/3/4/5/6-交接.md`）：①卡卷 MediaStore 只当"可选快源"，`media_index` 才是权威；
+> ②SD4 与 SD3 顺序对调（先做增量与表，再做键集分页），DB 因此直接到 v5；③`DirectScanner` 不再 `THREAD_PRIORITY_BACKGROUND`（Android 把它压进后台 cgroup，全盘扫描从 18s 掉到"3s 一个目录"）。
+
 ### 3.2 四个新部件（按轮次落地）
 
-| 部件 | 轮次 | 职责 |
-|---|---|---|
-| `core/perf/Perf.kt` | SD1 | 统一打点，`Log.isLoggable` 门控，**release 包也能测** |
-| `VolumeInfo.mediaStoreVolumeName` + 卡卷 MediaStore 查询 | SD2 | 卡上"秒出目录"的快源 |
-| `data/db/MediaIndexEntity` + `dir_index` + `CardIndexPageSource` | SD3 | 文件级索引，进目录零扫描 |
-| `CardIo`（统一 IO 配额）+ `ThumbSource`（快路径解码） | SD4 / SD5 | 三条读路径不再抢卡 |
+| 部件 | 轮次 | 职责 | 落地状态 |
+|---|---|---|---|
+| `core/perf/Perf.kt` | SD1 | 统一打点，`Log.isLoggable` 门控，**release 包也能测** | ✅ 已落地（`setprop log.tag.FastGalleryPerf INFO` 后 force-stop 重开才生效） |
+| `VolumeInfo.mediaStoreVolumeName` + 卡卷 MediaStore 查询 | SD2 | 卡上"秒出目录"的快源 | ⚠️ 降级保留：卡卷行在本机 ZUI MediaProvider 上时有时无，只当可选快源，不当权威 |
+| `data/db/MediaIndexEntity` + `dir_index` + `CardIndexPageSource` | SD3/SD4 | 文件级索引，进目录零扫描 | ✅ 已落地（DB v5：`idx_media_folder` + `idx_media_time`） |
+| `CardIo`（统一 IO 配额）+ `ThumbSource`（快路径解码） | SD4 / SD5 | 三条读路径不再抢卡 | ✅ 已落地（`scan1/thumb2/cover2/prefetch1` + 外部总闸 4，`CardIo.peak` 实测 ≤2） |
+| `CoverLoader` 三层 + 滚动门控 | SD6 | 封面不抢卡、冷启动秒出 | ✅ 已落地（L1 24MB / L2 150MB / 卡 2 内置 4 / `IDLE+120ms`） |
 
 ### 3.3 关键取舍（想清楚再动手）
 

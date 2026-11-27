@@ -61,4 +61,19 @@ class ScanDecisionTest {
     fun fast_window_is_ten_minutes() {
         assertEquals(10 * 60 * 1000L, ScanDecision.FAST_WINDOW_MS)
     }
+
+    /**
+     * SD7 补的已知边界（计划书 §4.4 第 1 条 / §7 风险表）：FAT32/exFAT 的目录 mtime 只有 2 秒精度，
+     * 而且"原地改内容"根本不改 mtime。所以"同 2 秒内把一张图换成另一张、文件数不变"时，
+     * 目录级指纹会判成"没变"→ 整目录跳过，这是**目录粒度的固有代价**，不是 bug。
+     *
+     * 兜底有两条（都不在这一层）：①目录没被跳过时，文件级 [ScanDecision.fileReusable] 用
+     * `size + modified` 精确判断，任一变化都会重新嗅探；②每周一次全量复核 / 设置页"重建索引"。
+     */
+    @Test
+    fun sameSecondOverwrite_isOnlyCaughtAtFileLevel() {
+        assertTrue("目录级：mtime 与计数都没变 → 整目录跳过（已知代价）", ScanDecision.dirUnchanged(known, known.mtime, 20, 3))
+        assertFalse("文件级：大小变了必须重新嗅探", ScanDecision.fileReusable(1024L, known.mtime, 2048L, known.mtime))
+        assertFalse("文件级：秒级 mtime 变了必须重新嗅探", ScanDecision.fileReusable(1024L, known.mtime, 1024L, known.mtime + 2))
+    }
 }

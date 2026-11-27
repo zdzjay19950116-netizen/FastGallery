@@ -17,6 +17,8 @@ import com.fastgallery.local.core.perf.Perf
  * 冷启动首屏的 Room 命中率不受升级影响。
  * v3 → v4（SD4）同样只加两张新表 + 一条索引，`folder_index` 继续不动。
  * v4 → v5（SD3）只给 `media_index` 补一条 `idx_media_time`，**不建表、不改列、不动旧索引**。
+ * v5 → v6（SD7）只加 `mini_thumb` 一张新表（目录级 96px 兜底图），`folder_index` 仍然不动 ——
+ *   冷启动快照是 `folder_index` 的 `SELECT *`，blob 若挂在它身上，每次冷启动都要多读 3–5MB。
  */
 @Database(
     entities = [
@@ -27,8 +29,9 @@ import com.fastgallery.local.core.perf.Perf
         HiddenFolderEntity::class,
         DirIndexEntity::class,
         MediaIndexEntity::class,
+        MiniThumbEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -49,6 +52,9 @@ abstract class GalleryDatabase : RoomDatabase() {
 
     /** SD4：文件级索引（SD3 起接键集分页） */
     abstract fun mediaIndexDao(): MediaIndexDao
+
+    /** SD7：目录级 96px 兜底图（独立一张表，不进 `folder_index` 的冷启动快照） */
+    abstract fun miniThumbDao(): MiniThumbDao
 
     companion object {
         private const val NAME = "fastgallery.db"
@@ -142,9 +148,37 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
-        fun open(context: Context): GalleryDatabase =
-            Room.databaseBuilder(context, GalleryDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                .build()
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // SD7：只建一张新表。`folder_index` 一字不动 —— 见类注释里的两条理由
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `mini_thumb` (" +
+                        "`volumeId` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`bytes` BLOB NOT NULL, " +
+                        "`srcRef` TEXT NOT NULL, " +
+                        "`srcModified` INTEGER NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`volumeId`, `path`))",
+                )
+                Lg.i("db migrated 5 -> 6 (mini_thumb)")
+                Perf.mark("db.migrate", "from" to 5, "to" to 6)
+            }
+        }
+
+        fun open(context: Context): GalleryDatabase = builder(context, NAME).build()
+
+        /**
+         * SD7：仪器测试用**同一套迁移**打开临时库（如 `sd7-mig.db`），验完即删。
+         *
+         * 生产代码只走 [open]；这里单独留一个入口，是为了让迁移测试不必覆盖
+         * 设备上真实的 `fastgallery.db`（那会把验收要用的索引一起清掉）。
+         */
+        @androidx.annotation.VisibleForTesting
+        fun open(context: Context, name: String): GalleryDatabase = builder(context, name).build()
+
+        private fun builder(context: Context, name: String): RoomDatabase.Builder<GalleryDatabase> =
+            Room.databaseBuilder(context, GalleryDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
     }
 }

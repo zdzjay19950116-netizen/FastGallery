@@ -255,6 +255,8 @@ class FoldersActivity : AppCompatActivity() {
         adapter.cancel()
         // SD6：离开页面打一行命中率/体积（交接单里直接引用这一行）
         Perf.mark("cover.stats", "line" to ServiceLocator.coverLoader.statsLine())
+        // SD7：96px 兜底图的存量（证明"每个目录一张、3–5MB"的口径）
+        Perf.mark("mini.stats", "line" to ServiceLocator.miniThumbStore.statsLine())
         super.onDestroy()
     }
 

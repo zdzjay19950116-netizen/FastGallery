@@ -1100,3 +1100,37 @@ APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC4
 
 ### 收尾状态
 APK 27.27 MB，SHA-256 `CE774731283EC7552D796A18A1E0A562E6884A13ADC6C202250E61C6541F7A85`，已装机（vc 14 / `0.11.6-sd6cover`）。证据 `F:\AndroidDev\logs\sd6\`（`cold1`、`scroll1`、`fill*`、`coldclear/coldfill`、`warm2/warm3`、`paths`、`sd5base-*`、`sd6-v2-*`）。交接 `docs/reports/SD6-交接.md`，验收 `docs/reports/SD6-封面报告.md`。欠账：①10bit AVIF 仍是底色 —— **2026-11-28 按"影响极小"决定不修**（本机 40403 张里 1 张、底色而非白块、失败 <20ms 不拖累同屏；占位与负缓存都不做，本轮已把它从 2s 降到 <20ms）；②6–9 卡同时冷拼贴尾部 340ms（>300ms）；③PSS 196MB 咬线、格式区未复测；④换列数/磁盘 trim 仍无真机入口；⑤"1 万张首屏 35 格"在本机仍量不出（3 列 9 格）。下一步按计划进 SD7（`MiniThumb` + 出包）。
+
+
+## SD7 回归补强 + MiniThumb（目录级）+ 验收出包（2026-11-28，版本 0.12.0-sd / versionCode 15）
+
+### 判断
+MiniThumb 按拍板的 B（目录级）落地：**1512 张合计 1.27MB（0.84KB/张，预算 3KB/张）**，文件夹页滚动时 **封面首帧从 15–60ms 降到 3–4ms**（`cover.firstCard phase=mini`），掉帧 0.30%（SD6 0.33%）、p99 22ms（SD6 23ms）不劣化，PSS 首屏 109–141MB（SD6 92MB）、滚动后 122.7MB。八项指标 6 项达标（T2/T4/T5/T6/T7/T8），**T1 首扫 23.8s（线 20s）、T3 增量 2.2s（线 2s）差线**。单测 102 全绿，仪器 13 全绿。
+
+### 做法
+- **DB v6 只加新表** `mini_thumb(volumeId, path, bytes BLOB, srcRef, srcModified, createdAt)`（主键 `(volumeId, path)`），**不挂 `folder_index`**：那边冷启动是 `SELECT *` 一次 1500 行，blob 挂上去每次冷启动多读 3–5MB，会拖慢 SD3 的 88–101ms。
+- 写：`FolderRepository.scheduleMiniThumbs`，只在可移动卷且非 quickOnly；切片 40 个 / 片间 120ms / 单轮上限 600；`CardIo.PREFETCH` + `ThumbSource.decode(96, coarseEmbedded=true, lastResortFullDecode=false)`，`MiniThumb.encode` 96px WebP q70，编完 `recycle()` 逐行 upsert + `yield()`。
+- 读：冷启动 `loadMiniThumbs()` 排在 `publish(snapshot, true)` 之后（不占首帧）；`MiniThumbStore` 6MB `LruCache`，键 `"$volumeId|$path"`，`srcModified` 不一致即判过期。
+- 用：`CoverLoader.loadSingle` 命中链 成品 L1(`s#`) → 过渡帧(`m#`) → **96px blob** → 读卡；blob 只进 6MB `miniCache`，不进 24MB L1、不落 L2。`peekSingle` 双查，`statsLine` 加 `mini=`/`miniFail=`。
+- 清：删目录 / 拔卡 / 重建索引三条路径同步删行 + 清内存。
+- 回归收口：`GalleryDatabase.open(ctx, name)` 测试重载；新增 `MigrationTest`（手工 v3 DDL，Room 迁到 6）、`MediaIndexPagingInstrumentedTest`（`:memory:` 1200 行、同秒桶、删后同步）、`MiniThumbDaoTest`、`MiniThumbCodecTest`；单测补 4 例边界。
+
+### 数字（release 包，4 列 cellPx=498，语料 1512 目录 / 40416 张）
+- T1 首扫：`scan.total` **23,777 / 23,804ms**（walk 7,371 + sniff 12,970 + index 2,010 + 快源 ~1.6s）；3s 内出部分目录（1.2s publish、248ms 首屏）。❌
+- T2 二次冷启动：**198 / 97 / 89ms**，`folders.firstScreen` 275/282/273ms。✅
+- T3 增量 100 张：**2,200ms**（walk 306 + sniff 34，快源 ~1.6s）。❌
+- T4 进 1 万张目录：`grid.cardIndex 2ms`、`grid.firstPage 32ms`。✅
+- T5 首屏缩略图：`thumb.firstOnScreen` 141/201ms，`small` 4–16ms、`exact` 6–9ms。✅
+- T6 同手势 40 次滑动：掉帧 0.24/0.30/0.30/0.36/0.42%（中位 0.30），p99 22ms（中位）。✅
+- T7 PSS：文件夹页静置 109/110/141MB；滚动后 122.7MB。✅（网格 BIG10K 390MB 见欠账）
+- T8 全部照片：`grid.firstPage` 88/89ms，`thumb.firstOnScreen` 158–265ms。✅
+- `mini.gen`：`ms=5763 ok=600 failed=0 kb=506`（0.84KB/张、9.6ms/目录）；`mini.load`：`ms=32 rows=1512 kb=1274`。
+
+### 坑
+1. 列表会记住上次滚动位置（1500 行）→ 验收脚本里 `all`/`mem` 必须**先 force-stop 回顶**，否则 `uiautomator` 12 屏也翻不到"全部照片"和 `BIG10K`。
+2. `GridActivity` 未导出、`am start` 被系统拒（`not exported from uid`）→ 格式矩阵只能走界面可达路径，见报告 §3 的"复制到内置根目录"绕法。
+3. `SD5_FMT` 里 11 个样本进 MediaStore 要等：新拷文件不会立刻进索引，需 `am broadcast MEDIA_SCANNER_SCAN_FILE` 逐个触发后 `content query` 确认。
+4. 首版 `MINI_BATCH=60`（单轮只补 60 个目录）实测太小，改切片 40/120ms/上限 600 后 600 目录/5.7s。
+
+### 收尾状态
+包：`FastGallery-0.12.0-sd-universal.apk`（28,614,028B / `DDB8E64C…BCF824`，已装机）、`FastGallery-0.12.0-sd-arm64.apk`（16,245,377B / `08780702…511ECB`）。证据 `F:\AndroidDev\logs\sd7b\`（+ `sd7c`/`sd7d` 两批滚动样本）。验收 `docs/reports/SD7-验收报告.md`。欠账：①T1 首扫 23.8s（嗅探全量 13s + 快源 1.6s 是下手处，快源该"指纹变了才跑"）；②T3 增量 2.2s（同一根因）；③网格页 BIG10K 连滑 10 屏 PSS 390MB（本轮零改动，SD3 已记 305MB，需单独开一轮）；④增量后首次冷启动会全目录 walk 一次（`Σ folder_index ≠ countByVolume` 时守卫退化，6.7s）；⑤删除/回收站 UI、拔卡、只读卡本轮未复测（物理/语料成本）。
