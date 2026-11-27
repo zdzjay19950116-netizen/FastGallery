@@ -909,3 +909,39 @@ RecyclerView 实测范围 `[0,357]–[1260,2618]`（高 2261），触发区 377p
 - 应用未重装，仍是 `0.11.0-r4` / 13。
 
 证据 `F:\AndroidDev\logs\r5\`（截图 `v1-big-grid`/`v5-font13-*`/`v6-grid`/`v6-open-01..10`/`anim-*`/`r5-final-*`，原始 gfx `gfx-*`/`seq-*`/`edge-*`/`cool-*`/`ab-*`）。报告见 `docs/R5验收报告.md`。
+
+## SD1 度量与基线（2026-11-27，纯埋点、零业务逻辑改动，测包 0.11.1-sd1perf / versionCode 14）
+
+按《极速图库-SD卡性能优化计划书》§4.1 只做 SD1：加 13 个打点、建完整版语料（1500×20 = 3 万文件）、真机采 8 场景基线。**没有动扫描算法、缩略图、封面并发和 UI。**
+
+### 埋点
+
+新建 `core/perf/Perf.kt`（`enabled = BuildConfig.DEBUG || Log.isLoggable("FastGalleryPerf", INFO)`，关闭时首行 return）。12 个约定点全部落地：`scan.stat` / `scan.walk` / `scan.sniff` / `scan.aggregate` / `scan.persist` / `scan.total` / `folders.publish` / `grid.cardScan` / `grid.firstPage` / `thumb.decode` / `thumb.l2hit` / `thumb.peak` / `cover.decode` / `cover.compose` / `cover.requests` / `folders.firstScreen`（`P2Perf`/`P3Perf` 两处旧名统一成本轮名）。第 13 个 `thumb.firstOnScreen` 是清单外补的（§2 T5 需要），已在开工前向用户说明并获认可。
+
+`DirectScanner.scan` 加了 `ScanStats(total/walk/sniff/dirs/files/sniffed)` + 可选 `onStats` 回调（默认空实现，旧调用与 `DirectScannerTest` 不受影响）。
+
+### 语料
+
+`/storage/8348-141F/`：`DCIM/FGSD/F0001..F1500`（各 20 张）、`NM01..NM30`（`.nomedia`）、`DEEP1..DEEP3/l1..l4`、`DCIM/FGBIG/BIG10K`（10,000 张）、`Movies/FGSD_Video/V01,V02`（各 10 个 64 字节最小 mp4）。核对：`entries=40,035` / `folders=1,506` / 展示层 `1,504 目录 / 40,015 图`。生成脚本 `F:\AndroidDev\testdata\sd1\sd1_corpus.sh`，整套约 46 分钟（10k 大目录受 exFAT 目录膨胀拖慢，约 178 文件/分钟）。
+
+### 基线（每场景 3 次取中位，详见 `docs/reports/SD1-基线.md`）
+
+- 首扫 18,715 ms（walk 6,592 / sniff 11,989）；二次冷启动首屏 340 ms，但**仍全扫 18,746 ms**。
+- 进 1 万张目录 18,905 ms，其中 `grid.cardScan` 18,871 ms；**60s TTL 内再进同一目录只要 58 ms**。
+- "全部照片"首屏 19,014 ms；内置卷增量刷新 244 ms；PSS 94 MB。
+- 1500 目录滚动：短滚 0.56% / 0.81%（另一例冷态 98.21%），全量滚动 0.20% / p99 26 ms；`cover.requests` 累计 1,496、`cover.decode` **≥6,000**（1,496 卡 × 4 张，印证 §1.4 的 6000 次假设）。
+- 并发实证：启动扫 + 进目录扫同时打卡，单次扫从 18.7s 放大到 **103s / 135s**。
+
+### 结论（SD2 照着做）
+
+1. 进目录 18.9s 里 18.8s 是全卡扫，不是解码；扫完只差 130ms 就出首屏 → 瓶颈 100% 是"重复全卡扫"。
+2. 二次冷启动的 340ms 只是"先看旧快照"，后台照样全扫 18.7s。
+3. 首扫期间主线程会"假死"（`InputDispatcher` 报 `not responsive`、40 连滑渲染 0 帧），SD2 必须先查清谁在占主线程，否则目录变快、卡顿感依旧。
+4. 同一卷必须串行扫，否则 A/B 数据会互相打架。
+
+### 收尾状态
+
+- 单测 `suite=8 / cases=53 / failed=0`；测包 27.19 MB，SHA-256 `F7952F75F7DE9DC648F2B413FB973DF1C12FF6231AACC0853C6D55810E210D19`，已 `install -r` 装机（vc 14）。
+- **s8（插拔卡后）未测**：`MEDIA_UNMOUNTED/MOUNTED` 是系统保护广播，`adb` 发不出去，只能人手拔插。
+- 代码未提交、未打 tag（纯埋点，是否单独 commit 由用户定）。
+- 证据 `F:\AndroidDev\logs\sd1\`，采集脚本 `scripts\sd1-baseline.ps1`，报告 `docs/reports/SD1-基线.md` + `docs/reports/SD1交接.md`。**本轮结束，未动 SD2。**
