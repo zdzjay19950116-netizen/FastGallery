@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import com.fastgallery.local.data.media.MediaEntry
+import com.fastgallery.local.data.media.MediaItem
 
 /**
  * SD4：文件级索引的最小集合（`media_index`）。
@@ -19,6 +20,9 @@ import com.fastgallery.local.data.media.MediaEntry
  *
  * 索引 `idx_media_folder` 的顺序是 `(volumeId, folderPath, modified DESC, path)`：
  * SD3 的键集分页要 `(modified, path)` 二元组，`path` 必须进排序，否则同一秒内多张图会漏/重。
+ *
+ * SD3 再加一条 `idx_media_time(volumeId, modified, path)`：`idx_media_folder` 的 `folderPath`
+ * 在中间，"全部照片"（不限目录）那条分页用不上它，不加索引就是每翻一页对 4 万行全排序。
  */
 @Entity(
     tableName = "media_index",
@@ -27,6 +31,10 @@ import com.fastgallery.local.data.media.MediaEntry
         Index(
             name = "idx_media_folder",
             value = ["volumeId", "folderPath", "modified", "path"],
+        ),
+        Index(
+            name = "idx_media_time",
+            value = ["volumeId", "modified", "path"],
         ),
     ],
 )
@@ -70,5 +78,25 @@ fun MediaIndexEntity.toMediaEntry(): MediaEntry = MediaEntry(
     isVideo = isVideo,
     durationMs = durationMs,
     path = path,
+    thumbUri = thumbUri,
+)
+
+/**
+ * SD3：索引行还原成网格项（键集分页源直接吃这个）。
+ *
+ * `sortId` 固定 0 —— 卡上文件没有 `_ID`，与 [MediaEntry] 走内存分页时的口径一致；
+ * `ref` 仍是绝对路径，删除 / FileProvider / 查看器一行不改。
+ */
+fun MediaIndexEntity.toMediaItem(): MediaItem = MediaItem(
+    ref = path,
+    name = name,
+    modified = modified,
+    sizeBytes = size,
+    volumeId = volumeId,
+    isRemovable = true,
+    sortId = 0L,
+    mimeType = mime,
+    isVideo = isVideo,
+    durationMs = durationMs,
     thumbUri = thumbUri,
 )

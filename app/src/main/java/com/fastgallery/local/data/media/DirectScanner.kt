@@ -86,6 +86,16 @@ data class ScanResult(
     val aborted: Boolean = false,
 )
 
+/** SD3：单目录兜底扫描的产物（进目录时这个目录还没有索引行才用） */
+data class FolderScanResult(
+    val folderPath: String,
+    val entries: List<MediaEntry> = emptyList(),
+    val mediaUpserts: List<MediaIndexEntity> = emptyList(),
+    /** 这个目录的指纹行；目录不存在 / 读不了时为 null */
+    val dirUpsert: DirIndexEntity? = null,
+    val aborted: Boolean = false,
+)
+
 /**
  * 可移动卷（TF / SD / OTG）的文件系统直扫（§5.5）。
  *
@@ -147,13 +157,26 @@ class DirectScanner(private val cardIo: CardIo = CardIo()) {
         volume: VolumeInfo,
         index: ScanIndexSnapshot,
         shouldStop: () -> Boolean = { false },
+    ): FastVerify = verifyFast(volume, index.dirs, shouldStop)
+
+    /**
+     * SD3：只吃目录行的校验（快速窗口的常用形态）。
+     *
+     * SD4 交接 §5.6 / §7.2 说得很清楚：窗口命中时 `scan.total` 的 790 ms 几乎全是
+     * `loadIndex()` 把 4 万行文件读进内存，而校验只用到 1536 行目录。这里把两条分开，
+     * 命中路径只读目录（约 13 ms），**没命中才去读文件行**给增量扫描复用。
+     */
+    suspend fun verifyFast(
+        volume: VolumeInfo,
+        dirs: Map<String, DirIndexEntity>,
+        shouldStop: () -> Boolean = { false },
     ): FastVerify = cardIo.with(CardIo.Kind.SCAN) {
         val root = File(volume.rootPath)
         if (!root.isDirectory) return@with FastVerify(0, emptyList(), listOf(""))
         val changed = ArrayList<String>(8)
         val missing = ArrayList<String>(8)
         var checked = 0
-        for ((path, row) in index.dirs) {
+        for ((path, row) in dirs) {
             if (shouldStop()) break
             checked++
             val dir = if (path.isEmpty()) root else File(root, path)
@@ -164,6 +187,97 @@ class DirectScanner(private val cardIo: CardIo = CardIo()) {
             if (dir.lastModified() / 1000L != row.mtime) changed.add(path)
         }
         FastVerify(checked, changed, missing)
+    }
+
+    /**
+     * SD3：**只扫一个目录**（进目录时这个目录还没有索引行才用）。
+     *
+     * 计划书 §4.3 第 6 条的兜底：绝不为了一个目录去扫全卡。口径与 [scan] 的目录内层循环一致：
+     * 隐藏项跳过、扩展名初筛 + 魔数复核、0 字节丢弃；同时算出与整盘扫描同口径的目录指纹
+     * （`mtime / fileCount / dirCount`），这样下一次增量扫描对这个目录的判定不会失真。
+     *
+     * 不递归：网格页只显示本目录的文件，子目录是另外的卡片。
+     */
+    suspend fun scanFolder(
+        volume: VolumeInfo,
+        folderPath: String,
+        shouldStop: () -> Boolean = { false },
+    ): FolderScanResult = cardIo.with(CardIo.Kind.SCAN) {
+        val root = File(volume.rootPath)
+        val dir = if (folderPath.isEmpty()) root else File(root, folderPath)
+        if (!dir.isDirectory || dir.isNoMediaDir()) {
+            return@with FolderScanResult(folderPath)
+        }
+        val children = dir.listFiles() ?: return@with FolderScanResult(folderPath)
+        if (shouldStop()) return@with FolderScanResult(folderPath, aborted = true)
+
+        var fileCount = 0
+        var dirCount = 0
+        val entries = ArrayList<MediaEntry>(children.size)
+        val rows = ArrayList<MediaIndexEntity>(children.size)
+        for (child in children) {
+            if (child.isDirectory) {
+                dirCount++
+                continue
+            }
+            fileCount++
+            val name = child.name
+            if (name.startsWith(".")) continue
+            val namedImage = FormatSniffer.looksLikeImageByName(name)
+            val namedVideo = !namedImage && FormatSniffer.looksLikeVideoByName(name)
+            if (!namedImage && !namedVideo) continue
+            val size = child.length()
+            if (size <= 0L) continue
+            val kind = FormatSniffer.sniff(child)
+            if (kind == FormatSniffer.Kind.UNKNOWN) continue
+            val modified = child.lastModified() / 1000L
+            entries.add(
+                MediaEntry(
+                    volumeId = volume.id,
+                    folderPath = folderPath,
+                    ref = child.absolutePath,
+                    modified = modified,
+                    size = size,
+                    mimeType = null,
+                    isVideo = kind.isVideo,
+                    durationMs = 0L,
+                    path = child.absolutePath,
+                    thumbUri = null,
+                ),
+            )
+            rows.add(
+                MediaIndexEntity(
+                    volumeId = volume.id,
+                    path = child.absolutePath,
+                    name = name,
+                    folderPath = folderPath,
+                    modified = modified,
+                    size = size,
+                    isVideo = kind.isVideo,
+                    durationMs = 0L,
+                    mime = null,
+                    thumbUri = null,
+                ),
+            )
+        }
+        Lg.i(
+            "SD3 scanFolder volume=${volume.id} path=$folderPath files=${fileCount} " +
+                "dirs=$dirCount media=${entries.size}",
+        )
+        FolderScanResult(
+            folderPath = folderPath,
+            entries = entries,
+            mediaUpserts = rows,
+            dirUpsert = DirIndexEntity(
+                volumeId = volume.id,
+                path = folderPath,
+                mtime = dir.lastModified() / 1000L,
+                fileCount = fileCount,
+                dirCount = dirCount,
+                scannedAt = System.currentTimeMillis(),
+            ),
+            aborted = shouldStop(),
+        )
     }
 
     /**

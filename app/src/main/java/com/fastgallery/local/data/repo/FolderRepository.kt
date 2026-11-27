@@ -379,46 +379,38 @@ class FolderRepository(
         // SD1 埋点：直扫的分段耗时由 DirectScanner 返回，这里只做汇总，不看就不记录
         var scanStats: DirectScanner.ScanStats? = null
 
-        // ---- SD2 段 1（快源，只对可移动卷）：卡卷 MediaStore 已有索引时，先用它把目录铺出来
-        // 目的：首次装机 / 清数据 / 刚插卡时不再对着空态转圈，3 秒内先看到目录（哪怕还要后台补）
-        var quickEntries: List<MediaEntry> = emptyList()
-        if (volume.isRemovable) {
-            val quickStarted = Perf.nowMs()
-            quickEntries = withContext(Dispatchers.IO) { quickCardEntries(volume) }
-            Perf.mark(
-                "scan.quick",
-                "volume" to volume.id,
-                "ms" to (Perf.nowMs() - quickStarted),
-                "entries" to quickEntries.size,
-            )
-            if (quickEntries.isNotEmpty()) {
-                val quickFolders = withContext(Dispatchers.Default) {
-                    FolderAggregator.aggregate(quickEntries)
-                }
-                // 只在库里还没有这张卡的行时才铺：已经有直扫结果就让它先显示，别让张数先缩后涨
-                val dbRows = withContext(Dispatchers.IO) { db.folderIndexDao().byVolume(volume.id) }
-                if (dbRows.isEmpty()) {
-                    quickOverlay[volume.id] = quickFolders
-                    publish(withContext(Dispatchers.IO) { readSnapshot(mountedIds) }, fromCache = true)
-                    Lg.i(
-                        "SD2 quick publish volume=${volume.id} entries=${quickEntries.size} " +
-                            "folders=${quickFolders.size}",
-                    )
-                } else {
-                    Lg.i("SD2 quick volume=${volume.id} skipped publish, db rows=${dbRows.size}")
-                }
-            } else {
-                // 段 1 空表（未入库 / 只部分授权）：不发布空态，静默等段 2（§4.2 第 4 条）
-                Lg.i("SD2 quick volume=${volume.id} no rows, waiting for direct scan")
-            }
-        }
-
-        // ---- SD2 段 2 / SD4 第三条路：卡卷走"快速窗口校验 → 增量扫描"，同卷串行见 VolumeScanGate
+        // ---- SD3：卡卷的取数顺序整体交给 scanCardVolume（快速校验 → 快源 → 扫描），
+        // 这样"整卷跳过"就不用先白花一次快源查询（SD4 退化态实测那一次要 1.7 s）
         val entries: List<MediaEntry>
+        var quickEntries: List<MediaEntry> = emptyList()
         var usedFast = false
         var scannedFull = false
         if (volume.isRemovable) {
             val card = scanCardVolume(volume, mountedIds, fullScan, lastScanAt)
+            if (card.reusedFolderIndex) {
+                // SD3/SD4 §5.6：目录全等 + folder_index 与索引行数一致 → 不读 4 万行、不聚合、不重写
+                val totalMs = SystemClock.elapsedRealtime() - started
+                Lg.i(
+                    "P2Perf volume=${volume.id} reused=FolderIndex folders=${card.folderCount} ms=$totalMs",
+                )
+                Perf.mark(
+                    "scan.total",
+                    "volume" to volume.id,
+                    "ms" to totalMs,
+                    "walkMs" to 0L,
+                    "sniffMs" to 0L,
+                    "entries" to 0,
+                    "quick" to 0,
+                    "folders" to card.folderCount,
+                    "removable" to true,
+                    "fast" to true,
+                    "reused" to true,
+                    "skippedDirs" to card.checkedDirs,
+                )
+                clearScanProgress()
+                return
+            }
+            quickEntries = card.quick
             entries = card.entries
             scanStats = card.stats
             usedFast = card.usedFast
@@ -516,21 +508,34 @@ class FolderRepository(
             .getOrDefault(emptyList())
     }
 
-    /** SD4：一个卡卷这一轮的结果（[stats] / [usedFast] / [full] 只用于打点与日志） */
+    /**
+     * 一个卡卷这一轮的结果。
+     *
+     * [stats] / [usedFast] / [full] 只用于打点；SD3 多了 [quick]（SD2 的快源行）
+     * 与 [reusedFolderIndex]（整卷跳过，见 [scanCardVolume]）。
+     */
     private data class CardScan(
         val entries: List<MediaEntry>,
+        val quick: List<MediaEntry> = emptyList(),
         val stats: DirectScanner.ScanStats? = null,
         val usedFast: Boolean = false,
         val full: Boolean = false,
+        /** SD3：目录指纹全等且 `folder_index` 与索引行数一致 → 整卷什么都不用做 */
+        val reusedFolderIndex: Boolean = false,
+        val folderCount: Int = 0,
+        val checkedDirs: Int = 0,
     )
 
     /**
-     * SD4：卡卷的三条路。
+     * SD4/SD3：卡卷的三条路（顺序即返回值里的分支）。
      *
-     * 1. 快速窗口（距上次成功扫描 <10 分钟）：只 stat 目录，全等就用索引出结果；
-     * 2. 索引在、窗口过了：增量扫描（目录指纹 + 文件复用），扫完把差集写回两张表；
+     * 1. 快速窗口（距上次成功扫描 <10 分钟）：只 stat 目录（目录行而不是整个索引）。
+     *    全等 → 再校验 `folder_index` 与索引行数是否一致，一致就**整卷跳过**（SD3）；
+     *    不一致就退回"读索引 + 重新聚合"。
+     * 2. 索引在、窗口过了：增量扫描（目录指纹 + 文件复用），扫完把差集写回两张表。
      * 3. 没有索引 / 手动重建：全量扫。
      *
+     * SD2 的快源查询放在这三种判定**之后**：能整卷跳过时就不该先花 1.7 s 去读 MediaStore。
      * 扫描本身仍然走 [VolumeScanGate]（同卷串行 + 60s 结果复用），SD2 的语义不变。
      */
     private suspend fun scanCardVolume(
@@ -545,41 +550,116 @@ class FolderRepository(
             return CardScan(emptyList())
         }
 
-        val index = withContext(Dispatchers.IO) {
-            runCatching { loadIndex(volume.id) }.getOrElse { t ->
-                Lg.e("SD4 load index failed volume=${volume.id}", t)
-                null
+        // SD3：先只读目录行（约 1500 行）。SD4 交接 §5.6 说得很明白：二次冷启动 803 ms 里
+        // 近 790 ms 是"为了校验把 4 万文件行读进来"，而校验只看目录的 mtime。
+        val dirRows = withContext(Dispatchers.IO) {
+            runCatching { dirIndexDao.byVolume(volume.id) }
+                .onFailure { Lg.e("SD3 load dir index failed volume=${volume.id}", it) }
+                .getOrDefault(emptyList())
+        }
+
+        val verify = if (dirRows.isNotEmpty() && !fullScan &&
+            ScanDecision.withinFastWindow(lastScanAt, System.currentTimeMillis())
+        ) {
+            val verifyStarted = Perf.nowMs()
+            val result = directScanner.verifyFast(volume, dirRows.associateBy { it.path }) {
+                volume.id in cancelledVolumes
             }
+            Perf.mark(
+                "scan.fast",
+                "volume" to volume.id,
+                "ms" to (Perf.nowMs() - verifyStarted),
+                "dirs" to result.checked,
+                "changed" to result.changed.size,
+                "missing" to result.missing.size,
+            )
+            result
+        } else {
+            null
         }
 
         // 窗口内 verify 没过时，只重扫"变了的目录 + 它们的祖先"，其余子树从索引里直接铺回来（T3 的关键）
         var pruneTo: Set<String>? = null
 
-        if (index != null && !fullScan &&
-            ScanDecision.withinFastWindow(lastScanAt, System.currentTimeMillis())
-        ) {
-            val verifyStarted = Perf.nowMs()
-            val verify = directScanner.verifyFast(volume, index) { volume.id in cancelledVolumes }
-            Perf.mark(
-                "scan.fast",
-                "volume" to volume.id,
-                "ms" to (Perf.nowMs() - verifyStarted),
-                "dirs" to verify.checked,
-                "changed" to verify.changed.size,
-                "missing" to verify.missing.size,
-            )
-            if (verify.ok) {
+        if (verify?.ok == true) {
+            // SD3：目录全等 → 先问"能不能整卷跳过"。只有 folder_index 的张数与索引行数对得上才敢跳，
+            // 否则退回"读索引 + 重新聚合"（快源行没进索引、或 folder_index 是旧口径时都会走到这里）
+            val folderRows = withContext(Dispatchers.IO) { db.folderIndexDao().byVolume(volume.id) }
+            val indexedCount = withContext(Dispatchers.IO) { mediaIndexDao.countByVolume(volume.id) }
+            val folderTotal = folderRows.sumOf { it.imageCount + it.videoCount }
+            if (folderRows.isNotEmpty() && folderTotal == indexedCount) {
                 Lg.i(
-                    "SD4 fast window hit volume=${volume.id} dirs=${verify.checked} " +
-                        "rows=${index.rowsByPath.size}",
+                    "SD3 fast window reuse volume=${volume.id} dirs=${verify.checked} " +
+                        "folders=${folderRows.size} rows=$indexedCount",
                 )
-                return CardScan(entries = index.allEntries(), usedFast = true)
+                return CardScan(
+                    entries = emptyList(),
+                    usedFast = true,
+                    reusedFolderIndex = true,
+                    folderCount = folderRows.size,
+                    checkedDirs = verify.checked,
+                )
             }
+            val index = withContext(Dispatchers.IO) {
+                runCatching { loadIndex(volume.id) }
+                    .onFailure { Lg.e("SD3 load index failed volume=${volume.id}", it) }
+                    .getOrNull()
+            }
+            val entries = index?.allEntries() ?: emptyList()
+            Lg.i(
+                "SD4 fast window hit volume=${volume.id} dirs=${verify.checked} " +
+                    "rows=${index?.rowsByPath?.size ?: 0} reAggregate=true",
+            )
+            return CardScan(entries = entries, usedFast = true)
+        }
+
+        if (verify != null) {
             Lg.i(
                 "SD4 fast window miss volume=${volume.id} changed=${verify.changed.size} " +
                     "missing=${verify.missing.size}",
             )
             pruneTo = ancestorChain(verify.changed, verify.missing)
+        }
+
+        // 没命中（或没有索引）：这时才把文件行读进来给增量/全量扫描复用
+        val index = if (dirRows.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { loadIndex(volume.id) }
+                    .onFailure { Lg.e("SD3 load index failed volume=${volume.id}", it) }
+                    .getOrNull()
+            }
+        }
+
+        // ---- SD2 段 1（快源）：只在"确实要重扫"时才查（整卷跳过已经在上面 return 了）
+        val quickStarted = Perf.nowMs()
+        val quickEntries = withContext(Dispatchers.IO) { quickCardEntries(volume) }
+        Perf.mark(
+            "scan.quick",
+            "volume" to volume.id,
+            "ms" to (Perf.nowMs() - quickStarted),
+            "entries" to quickEntries.size,
+        )
+        if (quickEntries.isNotEmpty()) {
+            val quickFolders = withContext(Dispatchers.Default) {
+                FolderAggregator.aggregate(quickEntries)
+            }
+            // 只在库里还没有这张卡的行时才铺：已经有直扫结果就让它先显示，别让张数先缩后涨
+            val dbRows = withContext(Dispatchers.IO) { db.folderIndexDao().byVolume(volume.id) }
+            if (dbRows.isEmpty()) {
+                quickOverlay[volume.id] = quickFolders
+                publish(withContext(Dispatchers.IO) { readSnapshot(mountedIds) }, fromCache = true)
+                Lg.i(
+                    "SD2 quick publish volume=${volume.id} entries=${quickEntries.size} " +
+                        "folders=${quickFolders.size}",
+                )
+            } else {
+                Lg.i("SD2 quick volume=${volume.id} skipped publish, db rows=${dbRows.size}")
+            }
+        } else {
+            // 段 1 空表（未入库 / 只部分授权）：不发布空态，静默等段 2（§4.2 第 4 条）
+            Lg.i("SD2 quick volume=${volume.id} no rows, waiting for direct scan")
         }
 
         val mode = if (fullScan || index == null) ScanMode.FULL else ScanMode.INCREMENTAL
@@ -605,7 +685,12 @@ class FolderRepository(
             Lg.e("scan volume ${volume.id} failed", t)
             emptyList()
         }
-        return CardScan(entries = entries, stats = stats, full = mode == ScanMode.FULL)
+        return CardScan(
+            entries = entries,
+            quick = quickEntries,
+            stats = stats,
+            full = mode == ScanMode.FULL,
+        )
     }
 
     /**

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionHelper
 import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.db.PendingDeleteEntity
@@ -121,6 +122,10 @@ class DeleteEngine(
                     MediaScannerConnection.scanFile(appContext, scanPaths.toTypedArray(), null, null)
                 }.onFailure { Lg.w("delete scanFile failed paths=${scanPaths.size} ${it.message}") }
             }
+
+            // SD3：删掉的卡上文件同步从 media_index 摘掉 —— 否则重进目录会看到"幽灵格子"，
+            // 要等下一次增量扫描（目录 fileCount 变了）才被清掉。卡卷才建索引，内置卷不用管。
+            syncMediaIndex(removed)
 
             val elapsed = SystemClock.elapsedRealtime() - started
             Lg.i(
@@ -238,6 +243,34 @@ class DeleteEngine(
         }
         scanPaths.add(item.ref)
         return null
+    }
+
+    // ------------------------------------------------------------------ 索引同步（SD3）
+
+    /**
+     * 删成功（含进回收站、转系统确认框但已移除）的卡上文件，同步删 `media_index` 行。
+     *
+     * 网格批量删、查看器单张删、删整个目录都走这里 —— 只认 `isRemovable`，卡卷才有索引行。
+     * 失败不影响删除结果（索引落后一拍最多多显示一格，下一次扫描会修），所以只记日志不抛。
+     */
+    private suspend fun syncMediaIndex(removed: List<DeleteItem>) {
+        val targets = removed.filter { it.isRemovable }
+        if (targets.isEmpty()) return
+        runCatching {
+            targets.groupBy { it.volumeId }.forEach { (volumeId, items) ->
+                items.map { it.ref }.chunked(INDEX_CHUNK).forEach { chunk ->
+                    db.mediaIndexDao().deleteRefs(volumeId, chunk)
+                }
+            }
+            Lg.i("SD3 media_index synced refs=${targets.size} volumes=${targets.map { it.volumeId }.distinct().size}")
+            Perf.mark(
+                "index.delete",
+                "refs" to targets.size,
+                "volumes" to targets.map { it.volumeId }.distinct().size,
+            )
+        }.onFailure {
+            Lg.w("SD3 media_index sync failed refs=${targets.size} ${it.message}")
+        }
     }
 
     // ------------------------------------------------------------------ 系统确认框
@@ -367,6 +400,9 @@ class DeleteEngine(
     companion object {
         private const val VERIFY_DELAY_MS = 1000L
         private const val BATCH_PARALLELISM = 4
+
+        /** SD3：删索引行的批次（SQLite 单条语句 999 个变量上限，留余量） */
+        private const val INDEX_CHUNK = 500
     }
 }
 

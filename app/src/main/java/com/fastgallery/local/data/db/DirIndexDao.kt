@@ -16,6 +16,10 @@ interface DirIndexDao {
     @Query("SELECT * FROM dir_index WHERE volumeId = :volumeId")
     suspend fun byVolume(volumeId: String): List<DirIndexEntity>
 
+    /** SD3：进目录前判断"这个目录有没有被扫过"（没有才做单目录兜底扫描） */
+    @Query("SELECT * FROM dir_index WHERE volumeId = :volumeId AND path = :path")
+    suspend fun row(volumeId: String, path: String): DirIndexEntity?
+
     @Upsert
     suspend fun upsert(items: List<DirIndexEntity>)
 

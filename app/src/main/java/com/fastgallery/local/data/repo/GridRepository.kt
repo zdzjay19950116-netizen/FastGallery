@@ -2,19 +2,19 @@ package com.fastgallery.local.data.repo
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.room.withTransaction
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionGate
+import com.fastgallery.local.data.db.GalleryDatabase
+import com.fastgallery.local.data.media.CardIndexPageSource
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EmptyPageSource
-import com.fastgallery.local.data.media.FilePageSource
-import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaItem
 import com.fastgallery.local.data.media.MediaOrder
 import com.fastgallery.local.data.media.MediaPageSource
 import com.fastgallery.local.data.media.MediaStorePageSource
 import com.fastgallery.local.data.media.MergedPageSource
-import com.fastgallery.local.data.media.ScanMode
 import com.fastgallery.local.data.media.SnapshotPageSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
@@ -29,14 +29,17 @@ import kotlinx.coroutines.withContext
 /**
  * 网格页的数据入口：把"某个文件夹"或"全部照片"翻译成一条可分页的媒体源。
  *
- * 数据源的选择与 P2 索引口径一致（§3.1 / §5.5）：
+ * 数据源的选择（P2 §3.1 / §5.5，SD3 改卡卷分页口径）：
  * - 内置卷 → MediaStore 键集分页（快、有系统索引）；§17.5 起图片与视频各一条源再归并
- * - 可移动卷 → DirectScanner 直扫结果（卡上的文件系统经常压根没被入库）
+ * - 可移动卷 → **`media_index` 键集分页**（[CardIndexPageSource]），一页一条 SQL，零扫描
  *
- * 视频是否混排由 [ViewPrefs.showVideos] 决定（P5 的"设置可关"）：关掉时视频不只是不显示，
- * 而是根本不建那条源，万张视频的机器上也不多花一次游标查询。
+ * SD3 之前卡卷走的是"整卷直扫结果装进内存再分页"（SD2 的 [VolumeScanGate] 60 s 复用），
+ * 进目录会被 TTL 过期拖去全卡扫、"全部照片"还要把整卷条目常驻内存；现在两条都改成查表。
+ * 索引里**没有这个目录**（新目录 / 增量漏扫 / 刚插卡）时，只扫这一个目录（[DirectScanner.scanFolder]）
+ * 写库后再查，**任何情况下都不退化成全卡扫**（计划书 §4.3 第 6 条）。
  *
- * 卡上的直扫结果在 [VolumeScanGate] 里留 [CARD_SCAN_TTL_MS]，且和文件夹页共用同一把锁。
+ * 视频是否混排由 [ViewPrefs.showVideos] 决定：关掉时 SQL 里直接不带视频行，
+ * 不是取回来再滤 —— 否则一页 200 个名额会被视频挤掉一部分。
  */
 class GridRepository(
     private val context: Context,
@@ -45,7 +48,13 @@ class GridRepository(
     private val scanGate: VolumeScanGate,
     private val prefs: ViewPrefs,
     private val sortPrefs: SortPrefs,
+    /** SD3：卡卷分页读 `media_index`、单目录兜底写库要用 */
+    private val db: GalleryDatabase,
 ) {
+
+    private val mediaIndexDao get() = db.mediaIndexDao()
+
+    private val dirIndexDao get() = db.dirIndexDao()
 
     /** 打开某个文件夹（volumeId + 相对路径）；目录已不存在时返回空源，由 UI 显示空态 */
     suspend fun folderSource(
@@ -62,11 +71,7 @@ class GridRepository(
                 sources.add(MediaStorePageSource(context, volume, folderPath, isVideo = true))
             }
         } else {
-            val items = cardItems(volume)
-                .filter { FolderAggregator.normalizePath(it.folderPath) == folderPath }
-                .filter { prefs.showVideos || !it.isVideo }
-                .map { it.toMediaItem(removable = true) }
-            sources.add(FilePageSource(items))
+            sources.add(cardFolderSource(volume, folderPath))
         }
         order(sources, sort, ascending)
     }
@@ -81,10 +86,19 @@ class GridRepository(
         val sources = ArrayList<MediaPageSource>(volumes.size * 2)
         for (volume in volumes) {
             if (volume.isRemovable) {
-                val items = cardItems(volume)
-                    .filter { prefs.showVideos || !it.isVideo }
-                    .map { it.toMediaItem(removable = true) }
-                if (items.isNotEmpty()) sources.add(FilePageSource(items))
+                if (!canReadAllFiles()) {
+                    Perf.mark("grid.cardIndex", "volume" to volume.id, "reason" to "noAllFiles")
+                    continue
+                }
+                // SD3：整卷键集分页（T8），不再把卡上全部条目读进内存
+                sources.add(
+                    CardIndexPageSource(
+                        dao = mediaIndexDao,
+                        volumeId = volume.id,
+                        folderPath = null,
+                        includeVideos = prefs.showVideos,
+                    ),
+                )
             } else {
                 sources.add(MediaStorePageSource(context, volume, folderPath = null))
                 if (prefs.showVideos) {
@@ -105,18 +119,22 @@ class GridRepository(
         withContext(Dispatchers.IO) {
             val volume = mountedVolume(volumeId) ?: return@withContext emptyList()
             if (volume.isRemovable) {
-                cardItems(volume)
-                    .filter { FolderAggregator.normalizePath(it.folderPath) == folderPath }
-                    .filter { prefs.showVideos || !it.isVideo }
-                    .map {
-                        DeleteItem(
-                            ref = it.ref,
-                            name = it.ref.substringAfterLast('/'),
-                            volumeId = it.volumeId,
-                            isRemovable = true,
-                            isVideo = it.isVideo,
-                        )
-                    }
+                if (!canReadAllFiles()) return@withContext emptyList()
+                var rows = mediaIndexDao.rowsByFolder(volumeId, folderPath, prefs.showVideos)
+                if (rows.isEmpty() && dirIndexDao.row(volumeId, folderPath) == null) {
+                    // 这个目录还没进索引：只扫它自己，再读一遍
+                    scanSingleFolder(volume, folderPath)
+                    rows = mediaIndexDao.rowsByFolder(volumeId, folderPath, prefs.showVideos)
+                }
+                rows.map {
+                    DeleteItem(
+                        ref = it.path,
+                        name = it.name,
+                        volumeId = volumeId,
+                        isRemovable = true,
+                        isVideo = it.isVideo,
+                    )
+                }
             } else {
                 val out = ArrayList<DeleteItem>()
                 MediaStorePageSource(context, volume, folderPath)
@@ -130,6 +148,63 @@ class GridRepository(
                 out
             }
         }
+
+    /**
+     * SD3：卡上某个目录的分页源。
+     *
+     * 只有"这个目录确实没进过索引"（`dir_index` 里没有它的指纹行）才做一次单目录扫描：
+     * 有指纹行说明它上次被扫过，查不到行就是"这个目录里没有媒体"，不该每次进目录都去 readdir。
+     */
+    private suspend fun cardFolderSource(volume: VolumeInfo, folderPath: String): MediaPageSource {
+        if (!canReadAllFiles()) {
+            Perf.mark(
+                "grid.cardIndex",
+                "volume" to volume.id,
+                "folder" to folderPath,
+                "reason" to "noAllFiles",
+            )
+            return EmptyPageSource
+        }
+        val started = Perf.nowMs()
+        var scanned = false
+        if (dirIndexDao.row(volume.id, folderPath) == null) {
+            scanned = scanSingleFolder(volume, folderPath)
+        }
+        Perf.mark(
+            "grid.cardIndex",
+            "volume" to volume.id,
+            "folder" to folderPath,
+            "scanned" to scanned,
+            "ms" to (Perf.nowMs() - started),
+        )
+        return CardIndexPageSource(
+            dao = mediaIndexDao,
+            volumeId = volume.id,
+            folderPath = folderPath,
+            includeVideos = prefs.showVideos,
+        )
+    }
+
+    /**
+     * SD3：单目录兜底扫描并落库。返回 true 表示这个目录的指纹/行已经写进库（哪怕是"目录是空的"）。
+     *
+     * 写库顺序与整卷扫描一致：先删这个目录的旧行、再插新行、最后写指纹 —— 一个事务里做完，
+     * 下次增量扫描对这个目录的判定才不会被半份数据带偏。
+     */
+    private suspend fun scanSingleFolder(volume: VolumeInfo, folderPath: String): Boolean {
+        val result = runCatching { directScanner.scanFolder(volume, folderPath) }
+            .onFailure { Lg.e("SD3 scanFolder failed volume=${volume.id} path=$folderPath", it) }
+            .getOrNull() ?: return false
+        val dirRow = result.dirUpsert ?: return false
+        if (result.aborted) return false
+        db.withTransaction {
+            mediaIndexDao.deleteByFolders(volume.id, listOf(folderPath))
+            result.mediaUpserts.chunked(ROW_CHUNK).forEach { chunk -> mediaIndexDao.upsert(chunk) }
+            dirIndexDao.upsert(listOf(dirRow))
+        }
+        Lg.i("SD3 indexFolder volume=${volume.id} path=$folderPath rows=${result.mediaUpserts.size}")
+        return true
+    }
 
     /**
      * 排序分流（R-04）：
@@ -179,7 +254,7 @@ class GridRepository(
 
     /** 插拔卡 / 从设置返回后调用，强制下次重新读卡 */
     fun invalidate() {
-        // SD2：卡扫描结果已经搬到 VolumeScanGate（和文件夹页共用），这里一并清掉
+        // 卡扫描结果已经搬到 VolumeScanGate（和文件夹页共用），这里一并清掉
         scanGate.invalidate()
         Lg.i("grid card scan cache invalidated")
     }
@@ -196,70 +271,13 @@ class GridRepository(
     private fun enumerateVolumes(): List<VolumeInfo> =
         runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
 
-    /**
-     * 卡上的直扫结果（带 TTL）。
-     *
-     * SD2 起不再自己存一份 [cardScans]：结果放进 [VolumeScanGate]，与文件夹页共用 ——
-     * 同一张卡同一时刻只有一次扫（SD1 实测并发会把 18.7s 放大到 103–135s），
-     * 刚扫完 60 秒内进目录直接复用，不再各自扫一趟。
-     * 没有全盘权限时返回空表，由 UI 的空态/说明条引导去授权。
-     */
-    private suspend fun cardItems(volume: VolumeInfo): List<MediaEntry> {
-        if (!canReadAllFiles()) {
-            Perf.mark(
-                "grid.cardScan",
-                "volume" to volume.id,
-                "hit" to false,
-                "items" to 0,
-                "reason" to "noAllFiles",
-            )
-            return emptyList()
-        }
-        scanGate.cachedWithin(volume.id, CARD_SCAN_TTL_MS)?.let { cached ->
-            // SD1：命中说明这次进目录没扫盘，和"冷进目录"分开记
-            Perf.mark("grid.cardScan", "volume" to volume.id, "hit" to true, "items" to cached.size)
-            return cached
-        }
-        val started = Perf.nowMs()
-        val entries = runCatching {
-            scanGate.scan(volume.id, reuseTtlMs = CARD_SCAN_TTL_MS) {
-                // SD4：索引写入只发生在文件夹页的刷新里（SD3 才换成键集分页），
-                // 所以网格页这一路不读索引、走一次完整扫描，结果仍由闸门按 60s 复用
-                directScanner.scan(volume, mode = ScanMode.FULL).entries
-            }
-        }.getOrDefault(emptyList())
-        Lg.i("P3Perf grid cardScan volume=${volume.id} items=${entries.size}")
-        Perf.mark(
-            "grid.cardScan",
-            "volume" to volume.id,
-            "hit" to false,
-            "ms" to (Perf.nowMs() - started),
-            "items" to entries.size,
-        )
-        return entries
-    }
-
     private fun canReadAllFiles(): Boolean = PermissionGate.hasAllFilesAccess()
 
-    private fun MediaEntry.toMediaItem(removable: Boolean): MediaItem = MediaItem(
-        ref = ref,
-        name = ref.substringAfterLast('/'),
-        modified = modified,
-        sizeBytes = size,
-        volumeId = volumeId,
-        isRemovable = removable,
-        sortId = 0L,
-        mimeType = mimeType,
-        isVideo = isVideo,
-        durationMs = durationMs,
-        // SD2：卡卷 MediaStore 行的 content URI，SD5 的系统缩略图快路径要用
-        thumbUri = thumbUri,
-    )
-
     companion object {
-        private const val CARD_SCAN_TTL_MS = 60_000L
-
         /** 安全阀：任何情况下不把超过 4 万条读进内存（快速排序的整表读入用） */
         private const val DRAIN_CAP = 40_000
+
+        /** 批量 upsert 的行数（单事务内多批） */
+        private const val ROW_CHUNK = 1000
     }
 }

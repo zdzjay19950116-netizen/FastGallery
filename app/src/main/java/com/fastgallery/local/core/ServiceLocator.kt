@@ -79,7 +79,7 @@ object ServiceLocator {
      */
     private val volumeScanGate: VolumeScanGate by lazy { VolumeScanGate() }
 
-    /** P3：网格页数据源（内置卷走 MediaStore 分页，卡走直扫；P5 起按开关并入视频源） */
+    /** P3：网格页数据源（内置卷走 MediaStore 分页，卡走 `media_index` 键集分页；P5 起按开关并入视频源） */
     val gridRepository: GridRepository by lazy {
         GridRepository(
             appContext,
@@ -88,6 +88,7 @@ object ServiceLocator {
             volumeScanGate,
             viewPrefs,
             sortPrefs,
+            database,
         )
     }
 

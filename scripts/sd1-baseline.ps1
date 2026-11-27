@@ -55,6 +55,19 @@ function StartFolders {
     Adb @('shell', 'am', 'start', '-W', '-n', $foldersAct) | Out-Null
 }
 
+# 本 ROM（Lenovo TB128FU）上从 GridActivity 按 BACK 会直接把整个任务退回桌面，
+# 之后 TapByText 会在桌面上空找卡片、白等一轮。所以每次 BACK 之后都确认文件夹页
+# 还在前台，不在就重新拉起来。
+function EnsureFolders {
+    for ($i = 0; $i -lt 8; $i++) {
+        $top = (& $adb shell dumpsys activity activities 2>$null) -join "`n"
+        if ($top -match 'topResumedActivity=.*FoldersActivity') { return }
+        StartFolders
+        Start-Sleep -Seconds 3
+    }
+    Write-Host "  !! 文件夹页拉不起来"
+}
+
 # GridActivity 没有 exported，adb 的 am start 会被判 Permission Denial（uid 2000 不是本 App），
 # 所以「进目录」只能像用户一样在文件夹页点卡片。下面两个函数用 uiautomator 找文本中心再点。
 function GetTextCenter([string]$Text) {
@@ -176,41 +189,42 @@ function RunS3([int]$n) {
 }
 
 function RunS4([int]$n) {
-    Write-Host "s4 run $n：同进程二次进同一目录（60s TTL 内应命中）"
+    Write-Host "s4 run $n：同进程二次进同一目录（SD3 起第二次应直接查 media_index，scanned=false）"
     # 前置：上一轮停在 BIG10K 网格。先返回文件夹页，再点一次同一张卡
     Adb @('shell', 'input', 'keyevent', 'BACK') | Out-Null
     Start-Sleep -Milliseconds 800
     Adb @('logcat', '-c') | Out-Null
     if (-not (TapByText 'BIG10K' 10)) { StartFolders; TapByText 'BIG10K' 20 | Out-Null }
-    # 命中 TTL 时 grid.cardScan 会打 hit=true，firstPage 紧随其后
-    $ok = WaitForLog 'grid\.cardScan .*hit=true' 180
+    # SD3：卡卷不再扫盘，命中看 grid.cardIndex scanned=false（不再有 grid.cardScan）
+    $ok = WaitForLog 'grid\.cardIndex .*scanned=false' 180
     if ($ok) { WaitForLog 'grid\.firstPage' 30 | Out-Null }
     Start-Sleep -Seconds 2
     SaveLog "s4-run$n"
-    if (-not $ok) { Write-Host "  !! 180s 内没等到 TTL 命中" }
+    if (-not $ok) { Write-Host "  !! 180s 内没等到索引命中（scanned=false）" }
 }
 
 # s34：一次冷启动里连量两次同一目录 —— 首次冷（GridRepository 缓存为空，要全卡扫）
 # 与 60s TTL 内二次（应命中缓存）。两个场景必须同进程连着跑，否则 TTL 早已过期，
 # 量到的还是"冷进目录"。
 function RunS34([int]$n) {
-    Write-Host "s34 run $n：冷启动后先后两次进 1 万张目录（首次 / TTL 内二次）"
+    Write-Host "s34 run $n：冷启动后先后两次进 1 万张目录（首次查表 / 索引命中二次）"
     Adb @('shell', 'am', 'force-stop', $pkg) | Out-Null
     Start-Sleep -Seconds 2
     ClearLog
     StartFolders
-    # 关键：先等启动那轮 SD 全量扫完（打点会落 scan.total volume=<卡>），否则"启动扫描 + 进目录扫描"
-    # 互抢同一张卡，数字会从 19s 级放大到 100s 级
+    # 关键：先等启动那轮 SD 卡刷新落定（scan.total volume=<卡>），别让"卡刷新 + 进目录"互抢
     $started = WaitForLog "scan\.total volume=$Volume" 300
-    if (-not $started) { Write-Host "  !! 300s 内启动全量扫没完成" }
+    if (-not $started) { Write-Host "  !! 300s 内启动卡刷新没完成" }
     TapByText 'BIG10K' 25 | Out-Null
     $cold = WaitForLog 'grid\.firstPage' 240
     if (-not $cold) { Write-Host "  !! 240s 内没等到首次 grid.firstPage" }
     Adb @('shell', 'input', 'keyevent', 'BACK') | Out-Null
     Start-Sleep -Milliseconds 700
+    EnsureFolders
     TapByText 'BIG10K' 8 | Out-Null
-    $hit = WaitForLog 'grid\.cardScan .*hit=true' 120
-    if (-not $hit) { Write-Host "  !! 120s 内没有 TTL 命中（可能已过 60s）" }
+    # SD3：第二次进目录应当 scanned=false（目录已在索引里，一条 SQL 出页）
+    $hit = WaitForLog 'grid\.cardIndex .*scanned=false' 120
+    if (-not $hit) { Write-Host "  !! 120s 内没有索引命中（scanned=false）" }
     Start-Sleep -Seconds 2
     SaveLog "s34-run$n"
 }

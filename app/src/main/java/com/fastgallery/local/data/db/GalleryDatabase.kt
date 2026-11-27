@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.fastgallery.local.core.log.Lg
+import com.fastgallery.local.core.perf.Perf
 
 /**
  * 表：卷 + 文件夹索引 + 回收站元数据 + 删除待复查（P6 起）+ SD4 扫卡索引两张（`dir_index` / `media_index`）。
@@ -15,6 +16,7 @@ import com.fastgallery.local.core.log.Lg
  * v1 → v2 只加两张新表，`folder_index` 的字段与主键一字不动 —— 迁移不重建缓存，
  * 冷启动首屏的 Room 命中率不受升级影响。
  * v3 → v4（SD4）同样只加两张新表 + 一条索引，`folder_index` 继续不动。
+ * v4 → v5（SD3）只给 `media_index` 补一条 `idx_media_time`，**不建表、不改列、不动旧索引**。
  */
 @Database(
     entities = [
@@ -26,7 +28,7 @@ import com.fastgallery.local.core.log.Lg
         DirIndexEntity::class,
         MediaIndexEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -127,9 +129,22 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // SD3：只补"全部照片"分页要用的时间索引；旧表、旧索引、旧数据一律不动
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `idx_media_time` ON `media_index` " +
+                        "(`volumeId`, `modified`, `path`)",
+                )
+                Lg.i("db migrated 4 -> 5 (idx_media_time)")
+                // release 包看不到 Lg.i：这里补一条 Perf 打点，验收时用 logcat 证明迁移真的跑过
+                Perf.mark("db.migrate", "from" to 4, "to" to 5)
+            }
+        }
+
         fun open(context: Context): GalleryDatabase =
             Room.databaseBuilder(context, GalleryDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

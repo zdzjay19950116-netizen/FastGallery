@@ -1004,3 +1004,35 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 
 ### 收尾状态
 单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd1\`，交接 `docs/reports/SD4-交接.md`。已提交 `fb05921` 并打 tag `sd4-inc`（含原先未跟踪的 `docs/refs/`）。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。
+
+## SD3 文件级索引 + 键集分页（2026-11-27，版本 0.11.4-sd3index / versionCode 14）
+
+### 判断
+计划书 §4.3 的目标全部达成：**进 1 万张目录首屏 39 / 48 ms（基线 18,905 ms）、"全部照片"首屏 83 / 87 ms（基线 19,014 ms）、二次冷启动 88 / 101 ms（SD4 803–826 ms）**，且目录入口是 `grid.cardIndex scanned=false ms=0–1`——一条 SQL 出页、一个目录都没扫。SD4 交接欠的 `loadIndex()` 全量读同时修掉（整卷跳过时连 4 万文件行都不读）。
+
+### 做法
+- DB 升 **v5**，`MIGRATION_4_5` 只加一条索引 `idx_media_time(volumeId, modified, path)`（`idx_media_folder` 的 `folderPath` 夹在中间，全卷分页用不上）。
+- 新建 `CardIndexPageSource`（键集分页，谓词与 `MediaOrder.compare` 等价）；`GridRepository` 的卡卷三处数据源（`cardFolderSource` / `allPhotosSource` / `collectFolderItems`）全改查表，删掉 SD2 的 `cardItems` 内存缓存与 `CARD_SCAN_TTL_MS`。
+- `DirectScanner.scanFolder(volume, folderPath)`：只扫一个目录（不递归）写 `dir_index` 指纹 + `media_index` 行；`dir_index` 已有该目录指纹就视为"没有媒体"。`GridRepository` 在 `dir_index.row()` 为空时才走它——**永不退化成全卡扫**。
+- `FolderRepository.scanCardVolume` 重排：读 `dir_index` → `verifyFast`（只 stat 目录）→ **全等且 `Σ folder_index 张数 == countByVolume` 就整卷跳过**（`scan.total ... reused=true`，不读文件行、不聚合、不重写 `folder_index`）；SD2 的卡卷 MediaStore 快源从入口挪到该判定之后（命中时 `quick=0`，省掉 1.7 s）。
+- `DeleteEngine`：`scanFile` 之后 `syncMediaIndex()`（按卷分组、500 一批 `deleteRefs`，打 `index.delete`），网格批量删/查看器单张删/删整目录共用。
+- 未采纳 SD4 §7.3 的"卡卷 MediaStore 键集分页当主源"：本机卡卷行 `_size` 整列 NULL、且只在系统重建索引后可见；`media_index` 才是权威。旧 `grid.cardScan` 打点已不存在（脚本判据改成 `grid.cardIndex scanned=false`）。
+
+### 数字（同机同语料，release 包）
+- 1 万张目录：首次 39 / 48 ms（`scan` 零次，`cardIndex ms=1`），同进程二次 36 / 38 ms；SD1 是 18,905 ms / TTL 命中 58 ms。
+- 全部照片：83 / 87 ms（`allPhotos=true`，之后无任何 `scan.*`）。
+- 二次冷启动（窗口内）：`scan.fast` 25 / 31 ms + `scan.total` **88 / 101 ms**（`fast=true reused=true`）。
+- 文件夹页首屏 `folders.firstScreen` **301 / 312 ms**（SD1 基线 340 ms）。
+- 索引对账：40,035 行 = 40,165 jpg − 150（`NM01..NM30` 是 `.nomedia` 目录）+ 20 mp4；`BIG10K` 删一张后 10,000 → 9,999，`find` 也是 9,999。
+- 单测 **85 例 / 0 失败**（新增 `CardIndexPagingTest` 5 例 + `DirectScannerFolderTest` 5 例）。
+
+### 坑
+1. release 包 `Lg.i` 静默，"要拿证据"的动作必须用 `Perf.mark`（本轮补了 `index.delete`）。
+2. 本 ROM 上从网格按 BACK 直接退桌面 → `sd1-baseline.ps1` 加 `EnsureFolders`；新增 `scripts/sd3-evidence.ps1`（每次点击后校验"真的进了网格"）。
+3. PowerShell `$log += Mark | Select-String` 会先塞全量日志再丢过滤结果，日志文件 300 KB 全是噪声 → 改成 `MarkWhere` 逐行过滤。
+4. `.nomedia` 目录里的 150 张 jpg 不进索引（与既有语义一致），核对索引行数时必须先扣掉，否则误判丢行。
+5. 删一张图仍会触发该目录"单目录重扫"（`reused=9999`，1,270 ms + 553 ms 写库）——目录指纹粒度的固有代价。
+6. 删除验证误删了内置存储 1 张截图（"全部照片"跨卷，首项属于内置卷）；以后删除验证只在纯卡卷目录里做。
+
+### 收尾状态
+APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C837FAAFC`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd3\`，交接 `docs/reports/SD3-交接.md`。欠账：首扫与掉帧（卡仍是退化态，`cat` 100 次 2.14 s）、DB 体积（release 无法 `run-as`）、`scanFolder` 兜底真机用例、大批量删除端到端。下一步按计划进 SD5（缩略图落盘）/ SD6（封面落盘），两者现在都可以直接从索引行取 `ref` / `thumbUri`，不要再扫目录。
