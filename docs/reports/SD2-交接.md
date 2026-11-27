@@ -163,3 +163,27 @@ cd F:\AndroidDev\projects\FastGallery
 ### 8.6 开工第一步（沿用前两轮的协议）
 
 读 plan §4.4 + 本交接 → 出"新建/修改文件清单（每条一句话）"→ 等用户回"可以"→ 再动代码 → 收尾 `commit` + `tag sd4-inc`、更新 `docs/progress.md`、写 `docs/reports/SD4-交接.md`。
+
+---
+
+## 9. 接力：SD4 → SD3（B → A 的第二棒）
+
+用户已确认这个顺序：**先 SD4（渐进发布 + 增量 + IO 配额），完了交给 SD3（文件级索引接分页）**。可以，但 SD4 建表时要按"SD3 能直接续用"的形状建，否则 SD3 还得再做一次数据库迁移。
+
+### 9.1 给 SD4 的表形状约束（照这个建，SD3 就不用迁移）
+
+- `media_index`：主键 `(volumeId, path)`；字段 `folderPath / size / modified / mime / isVideo / durationMs / thumbUri(可空)`。
+- 必须建这条索引：`(volumeId, folderPath, modified DESC, path)` —— SD3 的键集分页要 `(modified, path)` 二元组，**path 必须进排序**，否则同一秒内的多张图会漏/重。
+- `dir_index`：主键 `(volumeId, path)`；字段 `mtime / fileCount / dirCount / lastScanAt`。
+- 不要为了 SD4 的增量顺手改 `MediaCursor` / 分页键 —— 那是 SD3 的活（SD4 红线也这么写）。
+
+### 9.2 SD3 接手时只做这四件
+
+1. `GridRepository` 卡分支从"内存全表 filter + 分页"改成 `media_index` 键集分页（`MediaCursor(modified, sortId, ref)` 形状不变，SD2 没动过它）。
+2. 索引未命中的目录（新建目录 / 增量漏扫）→ 只对该目录用 `DirectScanner` 兜底扫一遍并写回 `media_index`，**不是整卷扫**。
+3. "全部照片"卡分支同源走索引（保持 T8 ≤1 s，且内存不随卡张数增长）。
+4. 验收：进 1 万张目录 `grid.firstPage` 保持 ≤300 ms、PSS 不涨、单测全绿。
+
+### 9.3 一句话分工
+
+SD4 负责"**表里有、更新得快**"；SD3 负责"**查询走表、内存不膨胀**"。SD5/SD6（缩略图/封面）和删除链路两边都别碰。
