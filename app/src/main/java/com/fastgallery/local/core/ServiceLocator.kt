@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.fastgallery.local.data.db.GalleryDatabase
+import com.fastgallery.local.data.media.CardIo
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.MediaStoreSource
 import com.fastgallery.local.data.media.VolumeEnumerator
@@ -51,10 +52,16 @@ object ServiceLocator {
         AnimatedBadges(appContext, AnimatedSource(appContext))
     }
 
-    val coverLoader: CoverLoader by lazy { CoverLoader(appContext) }
+    /** SD4：卡卷统一 IO 配额。全 App 一个实例：扫描 / 缩略图 / 封面 / 预取共用，总数 ≤4 */
+    val cardIo: CardIo by lazy { CardIo() }
+
+    /** SD4：直扫器（只负责"扫"，索引的读写在 Repository 里）。两个 Repository 共用同一个实例 */
+    private val directScanner: DirectScanner by lazy { DirectScanner(cardIo) }
+
+    val coverLoader: CoverLoader by lazy { CoverLoader(appContext, cardIo) }
 
     /** P3：网格缩略图三级缓存。全 App 共用一个，跨目录复用命中率才高 */
-    val thumbnailLoader: ThumbnailLoader by lazy { ThumbnailLoader(appContext) }
+    val thumbnailLoader: ThumbnailLoader by lazy { ThumbnailLoader(appContext, cardIo = cardIo) }
 
     /** P6：私有回收站（元数据在 Room，文件在 filesDir/trash） */
     private val trashStore: TrashStore by lazy {
@@ -77,7 +84,7 @@ object ServiceLocator {
         GridRepository(
             appContext,
             VolumeEnumerator(appContext),
-            DirectScanner(),
+            directScanner,
             volumeScanGate,
             viewPrefs,
             sortPrefs,
@@ -90,10 +97,12 @@ object ServiceLocator {
             db = database,
             volumeEnumerator = VolumeEnumerator(appContext),
             mediaStoreSource = MediaStoreSource(appContext),
-            directScanner = DirectScanner(),
+            directScanner = directScanner,
             scanGate = volumeScanGate,
             prefs = viewPrefs,
             sortPrefs = sortPrefs,
+            dirIndexDao = database.dirIndexDao(),
+            mediaIndexDao = database.mediaIndexDao(),
             onVolumeKeysEvicted = { coverLoader.clear() },
         )
     }

@@ -16,6 +16,8 @@
 #   s6 "全部照片"首屏
 #   s7 内置卷增量变更后的防抖刷新（push 一张图触发 ContentObserver）
 #   s8 插拔卡后：**无法用 adb 模拟**（MEDIA_UNMOUNTED/MOUNTED 是保护广播），脚本只打印说明
+#   s9 SD4 快速窗口：卡 10 分钟内没动 → 第二次冷启动只 stat 目录（验 scan.total ≤5s、fast=true）
+#   s10 SD4 增量：新增 100 张后冷启动，只重扫变动目录（验 scan.total ≤2s、fast=false）
 
 param(
     [string]$Scenario = "all",
@@ -23,7 +25,9 @@ param(
     [string]$OutDir = "F:\AndroidDev\logs\sd1",
     [string]$Volume = "8348-141F",
     [string]$BigFolder = "DCIM/FGBIG/BIG10K",
-    [int]$BigCount = 10000
+    [int]$BigCount = 10000,
+    # s10 用来做增量改动的目录（语料里的普通 20 张目录）
+    [string]$IncrFolder = "DCIM/FGSD/F0001"
 )
 
 $ErrorActionPreference = "Stop"
@@ -352,10 +356,61 @@ function RunS7([int]$n) {
     if (-not $ok) { Write-Host "  !! 90s 内没等到 scan.total" }
 }
 
+# s9：SD4 快速窗口（同一张卡 10 分钟内没动过）—— 冷启动只 stat 目录，不走 readdir
+#     口径：先跑一次把索引写全，紧接着再冷启动一次，看 `scan.total ... fast=true` 的 ms（目标 ≤5s）
+function RunS9([int]$n) {
+    Write-Host "s9 run $n：快速窗口内的二次冷启动（验 scan.total ≤5s 且 fast=true）"
+    Adb @('shell', 'am', 'force-stop', $pkg) | Out-Null
+    Start-Sleep -Seconds 2
+    ClearLog
+    StartFolders
+    $first = WaitForLog "scan\.total volume=$Volume" 300
+    Start-Sleep -Seconds 3
+    # 第二段：lastScanAt 刚写、卡没动，必须命中快速窗口
+    Adb @('shell', 'am', 'force-stop', $pkg) | Out-Null
+    Start-Sleep -Seconds 2
+    ClearLog
+    StartFolders
+    $fast = WaitForLog "scan\.total volume=$Volume.*fast=true" 120
+    Start-Sleep -Seconds 2
+    SaveLog "s9-run$n"
+    if (-not $first) { Write-Host "  !! 第一段 300s 内没等到 scan.total" }
+    if (-not $fast) { Write-Host "  !! 没等到 fast=true（窗口过期 / 指纹不命中），看 s9-run$n.txt" }
+}
+
+# s10：SD4 增量 —— 往 DCIM/Camera 新增 100 张后立刻冷启动。
+#      verifyFast 会报出"只有这个目录变了"，扫描只重扫它（其余子树从索引铺回来），
+#      所以 `scan.total` 应该是 fast=false 但毫秒数很小（目标 ≤2s）。
+function RunS10([int]$n) {
+    Write-Host "s10 run $n：新增 100 张后的增量扫描（验 scan.total ≤2s、fast=false）"
+    $dir = "/storage/$Volume/$IncrFolder"
+    Adb @('shell', 'am', 'force-stop', $pkg) | Out-Null
+    Start-Sleep -Seconds 2
+    ClearLog
+    StartFolders
+    WaitForLog "scan\.total volume=$Volume" 300 | Out-Null
+    Start-Sleep -Seconds 3
+
+    $stamp = Get-Date -Format 'HHmmss'
+    # 先推一张已知的图当种子，再在设备侧 cp 出 100 个（比 adb push 100 次快一个数量级）
+    Adb @('push', 'F:\AndroidDev\testdata\base.jpg', "$dir/sd4seed.jpg") | Out-Null
+    Adb @('shell', "cd $dir && for i in `$(seq -w 1 100); do cp sd4seed.jpg inc_${stamp}_`$i.jpg; done") | Out-Null
+
+    Adb @('shell', 'am', 'force-stop', $pkg) | Out-Null
+    Start-Sleep -Seconds 2
+    ClearLog
+    StartFolders
+    $ok = WaitForLog "scan\.total volume=$Volume.*fast=false" 300
+    Start-Sleep -Seconds 2
+    SaveLog "s10-run$n"
+    Adb @('shell', "rm -f $dir/inc_${stamp}_* $dir/sd4seed.jpg") | Out-Null
+    if (-not $ok) { Write-Host "  !! 没等到 fast=false 的 scan.total，看 s10-run$n.txt" }
+}
+
 EnsurePerfTag
 Write-Host "device: $((& $adb devices | Select-Object -Skip 1) -join ' ')"
 
-$list = if ($Scenario -eq 'all') { @('s1', 's2', 's34', 's5', 's6', 's7', 's8') } else { $Scenario.Split(',') }
+$list = if ($Scenario -eq 'all') { @('s1', 's2', 's34', 's5', 's6', 's7', 's8', 's9', 's10') } else { $Scenario.Split(',') }
 foreach ($s in $list) {
     switch ($s) {
         's1' { 1..$Runs | ForEach-Object { RunS1 $_ } }
@@ -367,6 +422,8 @@ foreach ($s in $list) {
         's6' { 1..$Runs | ForEach-Object { RunS6 $_ } }
         's7' { 1..$Runs | ForEach-Object { RunS7 $_ } }
         's8' { Write-Host "s8 跳过：插拔卡广播受系统保护，adb 无法模拟；见 docs/reports/SD1-基线.md 的未测说明" }
+        's9' { 1..$Runs | ForEach-Object { RunS9 $_ } }
+        's10' { 1..$Runs | ForEach-Object { RunS10 $_ } }
         default { Write-Host "未知场景 $s" }
     }
 }

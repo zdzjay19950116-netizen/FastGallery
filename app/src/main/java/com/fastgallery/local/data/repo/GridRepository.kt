@@ -14,6 +14,7 @@ import com.fastgallery.local.data.media.MediaOrder
 import com.fastgallery.local.data.media.MediaPageSource
 import com.fastgallery.local.data.media.MediaStorePageSource
 import com.fastgallery.local.data.media.MergedPageSource
+import com.fastgallery.local.data.media.ScanMode
 import com.fastgallery.local.data.media.SnapshotPageSource
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
@@ -222,7 +223,9 @@ class GridRepository(
         val started = Perf.nowMs()
         val entries = runCatching {
             scanGate.scan(volume.id, reuseTtlMs = CARD_SCAN_TTL_MS) {
-                directScanner.scan(volume)
+                // SD4：索引写入只发生在文件夹页的刷新里（SD3 才换成键集分页），
+                // 所以网格页这一路不读索引、走一次完整扫描，结果仍由闸门按 60s 复用
+                directScanner.scan(volume, mode = ScanMode.FULL).entries
             }
         }.getOrDefault(emptyList())
         Lg.i("P3Perf grid cardScan volume=${volume.id} items=${entries.size}")

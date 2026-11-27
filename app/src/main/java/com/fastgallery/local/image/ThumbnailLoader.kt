@@ -10,6 +10,7 @@ import android.util.LruCache
 import android.util.Size
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.perf.Perf
+import com.fastgallery.local.data.media.CardIo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class ThumbnailLoader(
     context: Context,
     private val disk: ThumbDiskCache = ThumbDiskCache(File(context.cacheDir, DIR_NAME)),
+    /** SD4：卡卷统一 IO 配额（内置卷 / 纯内存调用不占名额） */
+    private val cardIo: CardIo? = null,
 ) {
 
     private val appContext = context.applicationContext
@@ -159,9 +162,18 @@ class ThumbnailLoader(
             else -> primaryDispatcher
         }
         val bitmap = withContext(dispatcher) {
-            runCatching { decodeSource(request, targetPx) }.onFailure { t ->
-                Lg.w("thumb decode failed ref=${request.ref} ${t.message}")
-            }.getOrNull()
+            val decode: suspend () -> Bitmap? = {
+                runCatching { decodeSource(request, targetPx) }.onFailure { t ->
+                    Lg.w("thumb decode failed ref=${request.ref} ${t.message}")
+                }.getOrNull()
+            }
+            // SD4：卡上的解码从统一配额取牌（预取独占 1 并发慢车道，见 P7 的说明）
+            val kind = when {
+                !request.isRemovable -> null
+                lowPriority -> CardIo.Kind.PREFETCH
+                else -> CardIo.Kind.THUMB
+            }
+            if (cardIo != null && kind != null) cardIo.with(kind) { decode() } else decode()
         }
         if (bitmap != null) {
             disk.write(diskName, bitmap)

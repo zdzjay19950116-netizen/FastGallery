@@ -56,6 +56,28 @@ data class FoldersUiState(
 
     /** 这一轮删除里没删掉的文件夹：卡片已回到列表，UI 提示原因并提供"重试" */
     val deleteFailures: List<FolderDeleteFailure> = emptyList(),
+
+    // ------------------------------------------------------------ SD4：扫描进度
+
+    /**
+     * 正在扫描卡时的进度；null = 没在扫。
+     *
+     * 只在扫描期间非空，扫完 / 失败 / 拔卡立刻清掉。UI 只据此显示"顶部一条细进度条 +
+     * 正在扫描 SD 卡 · 已发现 N 个文件夹"，不改列表版式（SD4 红线）。
+     */
+    val scanProgress: ScanProgress? = null,
+)
+
+/**
+ * SD4：扫描进度。[dirs] 是已发现的目录数，[files] 是已处理的文件数（都只用于展示）。
+ * 卡的名字由 UI 按 [removable] 拼（`volume_removable` / `volume_internal`），
+ * 这样 `strings.xml` 之外不出现中文。
+ */
+data class ScanProgress(
+    val volumeId: String,
+    val removable: Boolean,
+    val dirs: Int,
+    val files: Int,
 )
 
 /** 没删掉的文件夹。[key] 与 [FoldersUiState.deletingKeys] 同一口径 */

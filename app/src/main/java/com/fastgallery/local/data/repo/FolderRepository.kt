@@ -14,18 +14,26 @@ import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.perf.Perf
 import com.fastgallery.local.core.permission.PermissionGate
+import com.fastgallery.local.data.db.DirIndexDao
 import com.fastgallery.local.data.db.FolderIndexEntity
 import com.fastgallery.local.data.db.GalleryDatabase
 import com.fastgallery.local.data.db.HiddenFolderEntity
+import com.fastgallery.local.data.db.MediaIndexDao
 import com.fastgallery.local.data.db.VolumeEntity
 import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.media.DirectScanner
 import com.fastgallery.local.data.media.EntryMerger
 import com.fastgallery.local.data.media.MediaEntry
 import com.fastgallery.local.data.media.MediaStoreSource
+import com.fastgallery.local.data.media.ScanDecision
+import com.fastgallery.local.data.media.ScanIndexSnapshot
+import com.fastgallery.local.data.media.ScanResult
+import com.fastgallery.local.data.media.ScanTick
+import com.fastgallery.local.data.media.ScanMode
 import com.fastgallery.local.data.media.VolumeEnumerator
 import com.fastgallery.local.data.media.VolumeInfo
 import com.fastgallery.local.data.media.VolumeScanGate
@@ -65,6 +73,10 @@ class FolderRepository(
     private val scanGate: VolumeScanGate,
     private val prefs: ViewPrefs,
     private val sortPrefs: SortPrefs,
+    /** SD4：目录指纹 */
+    private val dirIndexDao: DirIndexDao,
+    /** SD4：文件级索引 */
+    private val mediaIndexDao: MediaIndexDao,
     private val onVolumeKeysEvicted: () -> Unit = {},
 ) {
 
@@ -93,6 +105,9 @@ class FolderRepository(
      * 换成"先给你目录"。段 2 直扫落库后立刻摘掉，之后一切以库为准，不用内存态骗人。
      */
     private val quickOverlay = ConcurrentHashMap<String, List<FolderAggregator.FolderAgg>>()
+
+    /** SD4：上一次"渐进发布"的时刻（节流用，扫描协程里读写，不需要原子性） */
+    private var lastOverlayPublishAt = 0L
 
     private var debounceJob: Job? = null
     private var lastRefreshAt = 0L
@@ -138,6 +153,27 @@ class FolderRepository(
 
     fun refresh() {
         scope.launch { refreshAll() }
+    }
+
+    /**
+     * SD4：设置页 / 文件夹页的"重建索引"。
+     *
+     * 清空两张索引表（`folder_index` 一行不动，冷启动缓存仍在）+ 清掉闸门里的复用结果，
+     * 然后强制一次全量扫描。用于"卡上长时间没动但索引明显不对"的兜底，也是周复核的手动版。
+     */
+    fun rebuildIndex() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                db.withTransaction {
+                    db.dirIndexDao().deleteAll()
+                    db.mediaIndexDao().deleteAll()
+                }
+            }
+            scanGate.invalidate()
+            prefs.lastFullScanAt = 0L
+            Lg.i("SD4 rebuildIndex: 索引已清空，开始全量重扫")
+            refreshAll(forceFull = true)
+        }
     }
 
     /** 每次 onResume：卷集合变了 / 超过 5 分钟没扫 → 全量；否则什么都不做 */
@@ -261,7 +297,13 @@ class FolderRepository(
 
     // ------------------------------------------------------------------ 全量刷新
 
-    private suspend fun refreshAll() {
+    /**
+     * 全量刷新。[forceFull] = true 时忽略一切复用（手动"重建索引"、或距上次全量复核超过 7 天）。
+     *
+     * SD4：每个卷的 `lastScanAt` 不再在扫描**前**写上（那会让失败的扫描也把 10 分钟快速窗口撑住），
+     * 改成读旧值给扫描用、扫成功后再 [VolumeDao.touch]。
+     */
+    private suspend fun refreshAll(forceFull: Boolean = false) {
         if (!refreshMutex.tryLock()) {
             Lg.i("refresh skipped: another refresh is running")
             return
@@ -271,36 +313,70 @@ class FolderRepository(
                 runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
             }
             val mountedIds = volumes.map { it.id }.toSet()
+            val existing = withContext(Dispatchers.IO) { db.volumeDao().all().associateBy { it.volumeId } }
 
             withContext(Dispatchers.IO) {
-                if (mountedIds.isNotEmpty()) {
-                    // 卷已经不在了：卷表与目录表同步清掉，UI 不再回显
-                    db.volumeDao().deleteNotIn(mountedIds.toList())
-                    db.folderIndexDao().deleteVolumesNotIn(mountedIds.toList())
+                db.withTransaction {
+                    if (mountedIds.isNotEmpty()) {
+                        // 卷已经不在了：卷表 / 目录表 / SD4 两张索引表同步清掉，UI 不再回显
+                        db.volumeDao().deleteNotIn(mountedIds.toList())
+                        db.folderIndexDao().deleteVolumesNotIn(mountedIds.toList())
+                        db.dirIndexDao().deleteVolumesNotIn(mountedIds.toList())
+                        db.mediaIndexDao().deleteVolumesNotIn(mountedIds.toList())
+                    }
+                    db.volumeDao().upsert(
+                        volumes.map { it.toEntity(existing[it.id]?.lastScanAt ?: 0L) },
+                    )
                 }
-                val now = System.currentTimeMillis()
-                db.volumeDao().upsert(volumes.map { it.toEntity(now) })
             }
 
-            volumes.forEach { refreshVolumeInternal(it, mountedIds) }
+            // SD4：每周一次全量复核（FAT 目录 mtime 精度 2s、"改内容不改 mtime"都只能靠它兜）
+            val weeklyDue = !forceFull &&
+                System.currentTimeMillis() - prefs.lastFullScanAt > FULL_RECHECK_MS
+            val full = forceFull || weeklyDue
+            if (weeklyDue) Lg.i("SD4 weekly full recheck due, lastFullScanAt=${prefs.lastFullScanAt}")
+
+            volumes.forEach { volume ->
+                refreshVolumeInternal(
+                    volume = volume,
+                    mountedIds = mountedIds,
+                    fullScan = full,
+                    lastScanAt = existing[volume.id]?.lastScanAt ?: 0L,
+                )
+            }
+            clearScanProgress()
 
             lastRefreshAt = System.currentTimeMillis()
             val snapshot = withContext(Dispatchers.IO) { readSnapshot(mountedIds) }
             publish(snapshot, fromCache = false)
             Lg.i(
                 "P2Perf refreshDone ms=${sinceProcessStart()} volumes=${volumes.size} " +
-                    "folders=${snapshot.groups.sumOf { it.folders.size }} images=${snapshot.totalImages}",
+                    "folders=${snapshot.groups.sumOf { it.folders.size }} images=${snapshot.totalImages} " +
+                    "full=$full",
             )
         } catch (t: Throwable) {
             Lg.e("refreshAll failed", t)
+            clearScanProgress()
         } finally {
             refreshMutex.unlock()
         }
     }
 
-    private suspend fun refreshVolumeInternal(volume: VolumeInfo, mountedIds: Set<String>) {
+    /**
+     * 一个卷的刷新。
+     *
+     * SD4 给可移动卷加了第三条路（在 SD2 的"快源 → 直扫"之前）：`lastScanAt` 还在 10 分钟窗口内时，
+     * 只 stat 一遍目录（[DirectScanner.verifyFast]），全等就直接用索引出结果，一次 readdir 都不做；
+     * 有任何一个目录变了才退回增量扫描。
+     */
+    private suspend fun refreshVolumeInternal(
+        volume: VolumeInfo,
+        mountedIds: Set<String>,
+        fullScan: Boolean = false,
+        lastScanAt: Long = 0L,
+    ) {
         val started = SystemClock.elapsedRealtime()
-        // SD1 埋点：直扫的分段耗时由 DirectScanner 回调给出，这里只做汇总，不看就不记录
+        // SD1 埋点：直扫的分段耗时由 DirectScanner 返回，这里只做汇总，不看就不记录
         var scanStats: DirectScanner.ScanStats? = null
 
         // ---- SD2 段 1（快源，只对可移动卷）：卡卷 MediaStore 已有索引时，先用它把目录铺出来
@@ -337,9 +413,21 @@ class FolderRepository(
             }
         }
 
-        // ---- SD2 段 2（慢源）：直扫（同卷串行，见 VolumeScanGate），与段 1 合并去重后再落库
-        val entries = withContext(Dispatchers.IO) {
-            scanVolume(volume) { stats -> scanStats = stats }
+        // ---- SD2 段 2 / SD4 第三条路：卡卷走"快速窗口校验 → 增量扫描"，同卷串行见 VolumeScanGate
+        val entries: List<MediaEntry>
+        var usedFast = false
+        var scannedFull = false
+        if (volume.isRemovable) {
+            val card = scanCardVolume(volume, mountedIds, fullScan, lastScanAt)
+            entries = card.entries
+            scanStats = card.stats
+            usedFast = card.usedFast
+            scannedFull = card.full
+        } else {
+            // 内置卷没有索引表，照旧走 MediaStore（P5 起图片 + 视频两条）
+            entries = withContext(Dispatchers.IO) {
+                mediaStoreSource.queryImages(volume) + mediaStoreSource.queryVideos(volume)
+            }
         }
         val merged = if (volume.isRemovable) EntryMerger.merge(quickEntries, entries) else entries
         Perf.mark(
@@ -389,11 +477,14 @@ class FolderRepository(
             )
             // 段 2 已落库：摘掉覆盖层，之后一切以库为准
             quickOverlay.remove(volume.id)
+            // SD4：扫描**成功**才写 lastScanAt —— 10 分钟快速窗口只认"真扫过/真校验过"的卷
+            withContext(Dispatchers.IO) { db.volumeDao().touch(volume.id, System.currentTimeMillis()) }
+            if (scannedFull) prefs.lastFullScanAt = System.currentTimeMillis()
         }
         val totalMs = SystemClock.elapsedRealtime() - started
         Lg.i(
             "P2Perf volume=${volume.id} images=${merged.size} folders=${folders.size} " +
-                "ms=$totalMs",
+                "ms=$totalMs fast=$usedFast",
         )
         Perf.mark(
             "scan.total",
@@ -405,7 +496,12 @@ class FolderRepository(
             "quick" to quickEntries.size,
             "folders" to folders.size,
             "removable" to volume.isRemovable,
+            "fast" to usedFast,
+            "skippedDirs" to (scanStats?.skippedDirs ?: 0),
+            "reusedFiles" to (scanStats?.reusedFiles ?: 0),
+            "sniffed" to (scanStats?.sniffed ?: 0),
         )
+        clearScanProgress()
     }
 
     /**
@@ -420,33 +516,203 @@ class FolderRepository(
             .getOrDefault(emptyList())
     }
 
-    private suspend fun scanVolume(
+    /** SD4：一个卡卷这一轮的结果（[stats] / [usedFast] / [full] 只用于打点与日志） */
+    private data class CardScan(
+        val entries: List<MediaEntry>,
+        val stats: DirectScanner.ScanStats? = null,
+        val usedFast: Boolean = false,
+        val full: Boolean = false,
+    )
+
+    /**
+     * SD4：卡卷的三条路。
+     *
+     * 1. 快速窗口（距上次成功扫描 <10 分钟）：只 stat 目录，全等就用索引出结果；
+     * 2. 索引在、窗口过了：增量扫描（目录指纹 + 文件复用），扫完把差集写回两张表；
+     * 3. 没有索引 / 手动重建：全量扫。
+     *
+     * 扫描本身仍然走 [VolumeScanGate]（同卷串行 + 60s 结果复用），SD2 的语义不变。
+     */
+    private suspend fun scanCardVolume(
         volume: VolumeInfo,
-        onScanStats: (DirectScanner.ScanStats) -> Unit = {},
-    ): List<MediaEntry> = try {
-        if (volume.isRemovable) {
-            if (!PermissionGate.hasAllFilesAccess()) {
-                // 没有全盘权限时卡内文件读不到，UI 顶部会提示去开启（§5.5 的降级说明）
-                Lg.i("skip removable volume ${volume.id}: no all-files access")
-                emptyList()
-            } else {
-                // SD2：同卷串行 —— 文件夹页与网格页共用一把锁，扫完的结果还会留在门里给后者复用
-                scanGate.scan(volume.id) {
-                    directScanner.scan(
-                        volume,
-                        shouldStop = { volume.id in cancelledVolumes },
-                        onStats = onScanStats,
-                    )
-                }
-            }
-        } else {
-            // 图片 + 视频分两次查（Video 集合才有 DURATION）；聚合层把两份结果按目录合并
-            mediaStoreSource.queryImages(volume) + mediaStoreSource.queryVideos(volume)
+        mountedIds: Set<String>,
+        fullScan: Boolean,
+        lastScanAt: Long,
+    ): CardScan {
+        if (!PermissionGate.hasAllFilesAccess()) {
+            // 没有全盘权限时卡内文件读不到，UI 顶部会提示去开启（§5.5 的降级说明）
+            Lg.i("skip removable volume ${volume.id}: no all-files access")
+            return CardScan(emptyList())
         }
-    } catch (t: Throwable) {
-        Lg.e("scan volume ${volume.id} failed", t)
-        emptyList()
+
+        val index = withContext(Dispatchers.IO) {
+            runCatching { loadIndex(volume.id) }.getOrElse { t ->
+                Lg.e("SD4 load index failed volume=${volume.id}", t)
+                null
+            }
+        }
+
+        // 窗口内 verify 没过时，只重扫"变了的目录 + 它们的祖先"，其余子树从索引里直接铺回来（T3 的关键）
+        var pruneTo: Set<String>? = null
+
+        if (index != null && !fullScan &&
+            ScanDecision.withinFastWindow(lastScanAt, System.currentTimeMillis())
+        ) {
+            val verifyStarted = Perf.nowMs()
+            val verify = directScanner.verifyFast(volume, index) { volume.id in cancelledVolumes }
+            Perf.mark(
+                "scan.fast",
+                "volume" to volume.id,
+                "ms" to (Perf.nowMs() - verifyStarted),
+                "dirs" to verify.checked,
+                "changed" to verify.changed.size,
+                "missing" to verify.missing.size,
+            )
+            if (verify.ok) {
+                Lg.i(
+                    "SD4 fast window hit volume=${volume.id} dirs=${verify.checked} " +
+                        "rows=${index.rowsByPath.size}",
+                )
+                return CardScan(entries = index.allEntries(), usedFast = true)
+            }
+            Lg.i(
+                "SD4 fast window miss volume=${volume.id} changed=${verify.changed.size} " +
+                    "missing=${verify.missing.size}",
+            )
+            pruneTo = ancestorChain(verify.changed, verify.missing)
+        }
+
+        val mode = if (fullScan || index == null) ScanMode.FULL else ScanMode.INCREMENTAL
+        var stats: DirectScanner.ScanStats? = null
+        val entries = try {
+            scanGate.scan(volume.id) {
+                val result = directScanner.scan(
+                    volume = volume,
+                    mode = mode,
+                    index = index,
+                    shouldStop = { volume.id in cancelledVolumes },
+                    pruneTo = pruneTo.takeIf { mode == ScanMode.INCREMENTAL },
+                    onProgress = { tick -> onScanTick(volume, tick, mountedIds) },
+                )
+                stats = result.stats
+                // 索引落库放在门内：一次扫描只写一次；排队等锁的那一方拿到的是已经落库的结果。
+                // 中途被打断（拔卡 / 取消 / 用户退出）时**不落库**：半份 dir_index 会让下一次
+                // `verifyFast` 误判"卡没动"（它只校验库里有的目录），把缺的目录当成没有。
+                if (!result.aborted) withContext(Dispatchers.IO) { persistScanIndex(volume.id, result) }
+                result.entries
+            }
+        } catch (t: Throwable) {
+            Lg.e("scan volume ${volume.id} failed", t)
+            emptyList()
+        }
+        return CardScan(entries = entries, stats = stats, full = mode == ScanMode.FULL)
     }
+
+    /**
+     * SD4：把"变了的目录"扩成"这些目录 + 全部祖先"。
+     *
+     * 剪枝规则是"不在链上的子树整棵跳过"，所以祖先必须都在链上 —— 否则父目录被跳过，
+     * 里面那个变了的子目录就永远走不到。根目录 `""` 恒在链上。
+     */
+    private fun ancestorChain(changed: Collection<String>, missing: Collection<String>): Set<String> {
+        val out = HashSet<String>((changed.size + missing.size) * 4 + 8)
+        out.add("")
+        for (path in changed) {
+            var current = path
+            while (current.isNotEmpty()) {
+                out.add(current)
+                current = current.substringBeforeLast('/', "")
+            }
+        }
+        // 已消失的目录：它的父目录必须真扫一遍，收尾才能把旧行清掉
+        for (path in missing) {
+            var current = path.substringBeforeLast('/', "")
+            if (current == path) current = ""
+            while (current.isNotEmpty()) {
+                out.add(current)
+                current = current.substringBeforeLast('/', "")
+            }
+        }
+        return out
+    }
+
+    /** SD4：把两张索引表整卷读成一次扫描用的快照；没有 `dir_index` 行就当作"没索引" */
+    private suspend fun loadIndex(volumeId: String): ScanIndexSnapshot? {
+        val dirRows = dirIndexDao.byVolume(volumeId)
+        if (dirRows.isEmpty()) return null
+        val mediaRows = mediaIndexDao.byVolume(volumeId)
+        return ScanIndexSnapshot.of(dirRows, mediaRows)
+    }
+
+    /**
+     * SD4：把扫描的差集写回索引（单事务）。
+     *
+     * 顺序不能反：先删"重扫过的目录 + 已消失的目录"的旧行，再插新行 —— 否则同一目录里
+     * 被删掉的文件会留在库里，下次增量就把它们又算回来。
+     */
+    private suspend fun persistScanIndex(volumeId: String, result: ScanResult) {
+        val started = Perf.nowMs()
+        val deleteFolders = ArrayList<String>(result.replacedFolders.size + result.removedFolders.size)
+        deleteFolders.addAll(result.replacedFolders)
+        deleteFolders.addAll(result.removedFolders)
+        db.withTransaction {
+            deleteFolders.chunked(PATH_CHUNK).forEach { chunk ->
+                mediaIndexDao.deleteByFolders(volumeId, chunk)
+            }
+            result.removedFolders.chunked(PATH_CHUNK).forEach { chunk ->
+                dirIndexDao.deletePaths(volumeId, chunk)
+            }
+            if (result.dirUpserts.isNotEmpty()) dirIndexDao.upsert(result.dirUpserts)
+            result.mediaUpserts.chunked(ROW_CHUNK).forEach { chunk -> mediaIndexDao.upsert(chunk) }
+        }
+        Perf.mark(
+            "scan.index",
+            "volume" to volumeId,
+            "ms" to (Perf.nowMs() - started),
+            "dirs" to result.dirUpserts.size,
+            "rows" to result.mediaUpserts.size,
+            "removedFolders" to result.removedFolders.size,
+            "aborted" to result.aborted,
+        )
+        Lg.i(
+            "SD4 index volume=$volumeId dirs=${result.dirUpserts.size} rows=${result.mediaUpserts.size} " +
+                "replaced=${result.replacedFolders.size} removed=${result.removedFolders.size} " +
+                "ms=${Perf.nowMs() - started}",
+        )
+    }
+
+    /**
+     * SD4：渐进发布 —— 扫描中每 200ms 更新一次进度文字，每 [OVERLAY_PUBLISH_MS] 把"已扫到的目录"
+     * 用 SD2 的覆盖层机制先上屏（**不写库**，写库只发生在扫完之后，避免半份结果删掉未扫目录）。
+     *
+     * 这里跑在扫描协程里（[DirectScanner] 的 onProgress 是同步调用），所以 `tick.entries`
+     * 只在本函数执行期间有效，绝不往外传。
+     */
+    private suspend fun onScanTick(
+        volume: VolumeInfo,
+        tick: ScanTick,
+        mountedIds: Set<String>,
+    ) {
+        setScanProgress(ScanProgress(volume.id, volume.isRemovable, tick.dirs, tick.files))
+        if (tick.entries.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOverlayPublishAt < OVERLAY_PUBLISH_MS) return
+        lastOverlayPublishAt = now
+        val partial = FolderAggregator.aggregate(tick.entries)
+        quickOverlay[volume.id] = partial
+        publish(withContext(Dispatchers.IO) { readSnapshot(mountedIds) }, fromCache = true)
+        Lg.i(
+            "SD4 progressive volume=${volume.id} dirs=${tick.dirs} files=${tick.files} " +
+                "folders=${partial.size}",
+        )
+    }
+
+    private fun setScanProgress(progress: ScanProgress?) {
+        if (_state.value.scanProgress == progress) return
+        _state.value = _state.value.copy(scanProgress = progress)
+    }
+
+    private fun clearScanProgress() = setScanProgress(null)
 
     private suspend fun persistFolders(volume: VolumeInfo, folders: List<FolderAggregator.FolderAgg>) {
         val dao = db.folderIndexDao()
@@ -609,6 +875,8 @@ class FolderRepository(
             deleteDone = previous.deleteDone,
             deleteTotal = previous.deleteTotal,
             deleteFailures = previous.deleteFailures,
+            // SD4：扫描进度不来自快照，发布新快照时原样带过去（扫完由 clearScanProgress 清）
+            scanProgress = previous.scanProgress,
         )
     }
 
@@ -651,8 +919,24 @@ class FolderRepository(
     /** 一个文件夹删干净了：马上删掉索引行，下次冷启动不会先闪出它（不用等全量重扫） */
     suspend fun onFolderDeleted(volumeId: String, path: String) {
         withContext(Dispatchers.IO) {
-            runCatching { db.folderIndexDao().deletePaths(volumeId, listOf(path)) }
-                .onFailure { Lg.w("R1 index row delete failed volume=$volumeId path=$path ${it.message}") }
+            runCatching {
+                db.folderIndexDao().deletePaths(volumeId, listOf(path))
+                // SD4：两张索引表同步删（含子目录）。不删的话增量扫描会把已经删掉的目录"复活"——
+                // 它不再出现在盘上，但库里还有行，整目录跳过时就会把旧行吐回结果
+                val dirRows = dirIndexDao.byVolume(volumeId)
+                val gone = dirRows
+                    .filter { it.path == path || (path.isNotEmpty() && it.path.startsWith("$path/")) }
+                    .map { it.path }
+                if (gone.isNotEmpty()) {
+                    dirIndexDao.deletePaths(volumeId, gone)
+                    gone.chunked(PATH_CHUNK).forEach { chunk ->
+                        mediaIndexDao.deleteByFolders(volumeId, chunk)
+                    }
+                    Lg.i("SD4 index removed with folder volume=$volumeId path=$path dirs=${gone.size}")
+                }
+            }.onFailure {
+                Lg.w("R1 index row delete failed volume=$volumeId path=$path ${it.message}")
+            }
         }
     }
 
@@ -790,11 +1074,17 @@ class FolderRepository(
         // SD2：拔掉的卡不留在门里，也不留快源覆盖层（插回来会重新扫）
         scanGate.invalidate(volumeId)
         quickOverlay.remove(volumeId)
+        clearScanProgress()
         onVolumeKeysEvicted()
         scope.launch {
             withContext(Dispatchers.IO) {
-                db.folderIndexDao().deleteVolume(volumeId)
-                db.volumeDao().delete(volumeId)
+                db.withTransaction {
+                    db.folderIndexDao().deleteVolume(volumeId)
+                    db.volumeDao().delete(volumeId)
+                    // SD4：拔卡的索引一起清，插回来是第一轮全量
+                    db.dirIndexDao().deleteVolume(volumeId)
+                    db.mediaIndexDao().deleteVolume(volumeId)
+                }
             }
             val mounted = withContext(Dispatchers.IO) {
                 runCatching { volumeEnumerator.enumerate() }.getOrDefault(emptyList())
@@ -828,6 +1118,18 @@ class FolderRepository(
 
         /** R1：删除进度的发布粒度（项） */
         private const val PROGRESS_STEP = 8
+
+        /** SD4：渐进发布的节流窗口（进度文字是 200ms，这里给"先出部分目录"留一点余量） */
+        private const val OVERLAY_PUBLISH_MS = 500L
+
+        /** SD4：每周一次全量复核（FAT 目录 mtime 精度 2s / 改内容不改 mtime 的兜底） */
+        private const val FULL_RECHECK_MS = 7 * 24 * 60 * 60 * 1000L
+
+        /** SQLite 单条语句的变量上限是 999，这里留余量 */
+        private const val PATH_CHUNK = 500
+
+        /** 批量 upsert 的行数（单事务内多批） */
+        private const val ROW_CHUNK = 1000
     }
 }
 

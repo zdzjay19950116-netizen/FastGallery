@@ -30,6 +30,37 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/toolbar" />
 
+    <!-- SD4：扫描卡时的细进度条 + 一行文字。只占 wrap_content，不做全屏遮罩（脚本还要靠文字定位卡片） -->
+    <LinearLayout
+        android:id="@+id/scanProgressWrap"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/selectionBar">
+
+        <TextView
+            android:id="@+id/scanProgressText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="16dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="2dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <ProgressBar
+            android:id="@+id/scanProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:importantForAccessibility="no"
+            android:indeterminate="true" />
+    </LinearLayout>
+
     <!-- R1：批量删除时的细进度条 -->
     <LinearLayout
         android:id="@+id/deleteProgressWrap"
@@ -39,7 +70,7 @@
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/selectionBar">
+        app:layout_constraintTop_toBottomOf="@id/scanProgressWrap">
 
         <TextView
             android:id="@+id/deleteProgressText"

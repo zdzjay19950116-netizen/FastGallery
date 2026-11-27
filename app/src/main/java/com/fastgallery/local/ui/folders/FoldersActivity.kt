@@ -32,6 +32,7 @@ import com.fastgallery.local.data.db.coverRefList
 import com.fastgallery.local.data.prefs.SortKey
 import com.fastgallery.local.data.repo.FolderDeleteFailure
 import com.fastgallery.local.data.repo.FoldersUiState
+import com.fastgallery.local.data.repo.VolumeGroup
 import com.fastgallery.local.databinding.ActivityFoldersBinding
 import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
@@ -72,6 +73,13 @@ class FoldersActivity : AppCompatActivity() {
         }
 
     private var firstRenderLogged = false
+
+    /** SD4：上一次渲染用的列表快照，用来跳过"只改了扫描进度"的重复重建 */
+    private var renderedRows: List<FolderListItem>? = null
+    private var renderedGroups: List<VolumeGroup>? = null
+    private var renderedSelection: Set<String> = emptySet()
+    private var renderedDeleting: Set<String> = emptySet()
+    private var renderedShowVideos = true
 
     /** 上一帧是否处于"删除中"，用来在删除结束时提示一次结果 */
     private var wasDeleting = false
@@ -153,6 +161,11 @@ class FoldersActivity : AppCompatActivity() {
                     startActivity(Intent(this, SettingsActivity::class.java))
                     true
                 }
+                // SD4：索引明显不对 / 卡上长时间没动但显示不对时的手动兜底
+                R.id.action_rebuild_index -> {
+                    confirmRebuildIndex()
+                    true
+                }
                 else -> false
             }
         }
@@ -215,8 +228,7 @@ class FoldersActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ 渲染
 
     private fun render(state: FoldersUiState) {
-        val rows = buildRows(state)
-        adapter.submit(rows)
+        val rows = renderRows(state)
 
         // ---- 多选态
         val selectionMode = state.selectedKeys.isNotEmpty()
@@ -272,6 +284,7 @@ class FoldersActivity : AppCompatActivity() {
         val hasRows = rows.isNotEmpty()
         binding.progress.visibility = if (state.loading && !hasRows) View.VISIBLE else View.GONE
         binding.emptyState.visibility = if (!state.loading && !hasRows) View.VISIBLE else View.GONE
+        renderScanProgress(state)
         binding.emptyDesc.text = if (PermissionGate.hasReadPermission(this)) {
             getString(R.string.empty_no_images)
         } else {
@@ -296,6 +309,51 @@ class FoldersActivity : AppCompatActivity() {
             }
         }
     }
+
+    /**
+     * SD4：列表只在"结构变了"时重建。
+     *
+     * 结构 = 卷分组快照 / 选中集合 / 删除中集合 / 是否显示视频；扫描进度**不算**结构。
+     * 引用比较就够：Repository 只在 publish 新快照时换 `groups` 实例，进度更新走 `copy()` 复用同一个。
+     * 1500 个目录的 buildRows + submit 反复跑会把主线程占满，掉帧红线会破。
+     */
+    private fun renderRows(state: FoldersUiState): List<FolderListItem> {
+        val cached = renderedRows
+        val structureSame = cached != null &&
+            renderedGroups === state.groups &&
+            renderedSelection == state.selectedKeys &&
+            renderedDeleting == state.deletingKeys &&
+            renderedShowVideos == state.showVideos
+        if (structureSame) return cached!!
+        val rows = buildRows(state)
+        renderedRows = rows
+        renderedGroups = state.groups
+        renderedSelection = state.selectedKeys
+        renderedDeleting = state.deletingKeys
+        renderedShowVideos = state.showVideos
+        adapter.submit(rows)
+        return rows
+    }
+
+    /** SD4：扫描进度 —— 顶部一条细进度条 + 一行文字，扫完 / 失败 / 拔卡立刻消失 */
+    private fun renderScanProgress(state: FoldersUiState) {
+        val scan = state.scanProgress
+        if (scan == null) {
+            if (binding.scanProgressWrap.visibility != View.GONE) {
+                binding.scanProgressWrap.visibility = View.GONE
+            }
+            return
+        }
+        binding.scanProgressWrap.visibility = View.VISIBLE
+        binding.scanProgressText.text = getString(
+            R.string.folder_scanning,
+            volumeLabel(scan.volumeId, scan.removable),
+            scan.dirs,
+        )
+    }
+
+    private fun volumeLabel(volumeId: String, removable: Boolean): String =
+        if (removable) getString(R.string.volume_removable, volumeId) else getString(R.string.volume_internal)
 
     /**
      * 一条说明条按优先级复用（避免首屏堆两条横幅）：
@@ -596,6 +654,19 @@ class FoldersActivity : AppCompatActivity() {
             ).show()
         }
         systemConfirmed = 0
+    }
+
+    /** SD4：「重建索引」二次确认（文案要说清"只动索引、不动文件"） */
+    private fun confirmRebuildIndex() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.rebuild_index_title)
+            .setMessage(R.string.rebuild_index_message)
+            .setNegativeButton(R.string.delete_cancel, null)
+            .setPositiveButton(R.string.rebuild_index_confirm) { _, _ ->
+                viewModel.rebuildIndex()
+                Snackbar.make(binding.root, R.string.rebuild_index_started, Snackbar.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     /** R-04：文件夹排序（时间 / 名称 / 张数，升降序）。对话框与网格页共用，把第三项文案改成"张数" */

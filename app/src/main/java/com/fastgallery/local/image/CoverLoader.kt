@@ -12,6 +12,7 @@ import android.util.LruCache
 import android.util.Size
 import com.fastgallery.local.core.log.Lg
 import com.fastgallery.local.core.perf.Perf
+import com.fastgallery.local.data.media.CardIo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 内置卷用 loadThumbnail（系统缩略图最快）
  * - 可移动卷按 §5.5 不调 loadThumbnail，直接文件降采样解码
  */
-class CoverLoader(context: Context) {
+class CoverLoader(context: Context, private val cardIo: CardIo? = null) {
 
     private val appContext = context.applicationContext
 
@@ -66,7 +67,7 @@ class CoverLoader(context: Context) {
     private fun buildKey(refs: List<String>, cellSize: Int): String =
         cellSize.toString() + '#' + refs.take(4).joinToString("|")
 
-    private fun compose(refs: List<String>, cellSize: Int): Bitmap? {
+    private suspend fun compose(refs: List<String>, cellSize: Int): Bitmap? {
         val size = cellSize * 2
         val out = try {
             Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -87,18 +88,15 @@ class CoverLoader(context: Context) {
         return out
     }
 
-    private fun decode(ref: String, target: Int): Bitmap? = try {
+    private suspend fun decode(ref: String, target: Int): Bitmap? = try {
         val started = Perf.nowMs()
-        val decoded = if (ref.startsWith("content://")) {
-            appContext.contentResolver.loadThumbnail(Uri.parse(ref), Size(target, target), null)
+        // SD4：卡上的文件（不是 content URI）解码前从统一配额取牌。
+        // 本轮只装令牌：落盘缓存与滚动门控是 SD6 的活，解码方式一行没改。
+        val onCard = !ref.startsWith("content://")
+        val result = if (onCard && cardIo != null) {
+            cardIo.with(CardIo.Kind.COVER) { decodeRaw(ref, target) }
         } else {
-            decodeFile(ref, target)
-        }
-        // 视频封面（纯视频目录的拼贴）：系统缩略图拿不到时按扩展名走抽帧
-        val result = decoded ?: if (FormatSniffer.looksLikeVideoByName(ref)) {
-            VideoFrames.cover(appContext, ref, target)
-        } else {
-            null
+            decodeRaw(ref, target)
         }
         // SD1：单张解码耗时。只记 ≥20ms 的，另外每 500 张打一行累计次数（验证 6000 次假设）
         val cost = Perf.nowMs() - started
@@ -120,6 +118,20 @@ class CoverLoader(context: Context) {
     } catch (t: Throwable) {
         Lg.w("cover decode failed ref=$ref ${t.message}")
         null
+    }
+
+    /** 真正的解码：内置卷走系统缩略图，卡上文件降采样，纯视频目录退回抽帧 */
+    private fun decodeRaw(ref: String, target: Int): Bitmap? {
+        val decoded = if (ref.startsWith("content://")) {
+            appContext.contentResolver.loadThumbnail(Uri.parse(ref), Size(target, target), null)
+        } else {
+            decodeFile(ref, target)
+        }
+        return decoded ?: if (FormatSniffer.looksLikeVideoByName(ref)) {
+            VideoFrames.cover(appContext, ref, target)
+        } else {
+            null
+        }
     }
 
     private fun decodeFile(path: String, target: Int): Bitmap? {

@@ -9,11 +9,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.fastgallery.local.core.log.Lg
 
 /**
- * 表：卷 + 文件夹索引 + 回收站元数据 + 删除待复查（P6 起）。
+ * 表：卷 + 文件夹索引 + 回收站元数据 + 删除待复查（P6 起）+ SD4 扫卡索引两张（`dir_index` / `media_index`）。
  * 数据库是懒打开的：第一次访问在 IO 线程，Application 启动时不要碰它。
  *
  * v1 → v2 只加两张新表，`folder_index` 的字段与主键一字不动 —— 迁移不重建缓存，
  * 冷启动首屏的 Room 命中率不受升级影响。
+ * v3 → v4（SD4）同样只加两张新表 + 一条索引，`folder_index` 继续不动。
  */
 @Database(
     entities = [
@@ -22,8 +23,10 @@ import com.fastgallery.local.core.log.Lg
         TrashMetaEntity::class,
         PendingDeleteEntity::class,
         HiddenFolderEntity::class,
+        DirIndexEntity::class,
+        MediaIndexEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -38,6 +41,12 @@ abstract class GalleryDatabase : RoomDatabase() {
 
     /** P0 补救 R-02：隐藏文件夹只存路径，不碰文件 */
     abstract fun hiddenFolderDao(): HiddenFolderDao
+
+    /** SD4：目录指纹 */
+    abstract fun dirIndexDao(): DirIndexDao
+
+    /** SD4：文件级索引（SD3 起接键集分页） */
+    abstract fun mediaIndexDao(): MediaIndexDao
 
     companion object {
         private const val NAME = "fastgallery.db"
@@ -83,9 +92,44 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // SD4：只建新表 + 新索引，`folder_index` 一字不动（冷启动缓存不受影响）
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dir_index` (" +
+                        "`volumeId` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`mtime` INTEGER NOT NULL, " +
+                        "`fileCount` INTEGER NOT NULL, " +
+                        "`dirCount` INTEGER NOT NULL, " +
+                        "`scannedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`volumeId`, `path`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media_index` (" +
+                        "`volumeId` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`folderPath` TEXT NOT NULL, " +
+                        "`modified` INTEGER NOT NULL, " +
+                        "`size` INTEGER NOT NULL, " +
+                        "`isVideo` INTEGER NOT NULL, " +
+                        "`durationMs` INTEGER NOT NULL, " +
+                        "`mime` TEXT, " +
+                        "`thumbUri` TEXT, " +
+                        "PRIMARY KEY(`volumeId`, `path`))",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `idx_media_folder` ON `media_index` " +
+                        "(`volumeId`, `folderPath`, `modified`, `path`)",
+                )
+                Lg.i("db migrated 3 -> 4 (dir_index, media_index)")
+            }
+        }
+
         fun open(context: Context): GalleryDatabase =
             Room.databaseBuilder(context, GalleryDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

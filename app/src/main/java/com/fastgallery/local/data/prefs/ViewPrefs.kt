@@ -26,9 +26,22 @@ class ViewPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_SHOW_VIDEO_FOLDERS, value).apply()
         }
 
+    /**
+     * SD4：最近一次**全量复核**的时间（毫秒），0 = 从没做过。
+     *
+     * 增量扫描的目录指纹在 FAT 上有一类漏检（"原地改内容不改 mtime"、2 秒精度窗口内删了又加），
+     * 所以每 7 天强制来一次全量；用户点"重建索引"时把它清零，下次刷新立刻全量。
+     */
+    var lastFullScanAt: Long
+        get() = prefs.getLong(KEY_LAST_FULL_SCAN_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_FULL_SCAN_AT, value).apply()
+        }
+
     private companion object {
         const val NAME = "view_prefs"
         const val KEY_SHOW_VIDEOS = "show_videos"
         const val KEY_SHOW_VIDEO_FOLDERS = "show_video_folders"
+        const val KEY_LAST_FULL_SCAN_AT = "last_full_scan_at"
     }
 }

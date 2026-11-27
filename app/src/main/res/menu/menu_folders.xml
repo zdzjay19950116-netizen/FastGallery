@@ -17,6 +17,10 @@
         android:title="@string/menu_show_video_folders"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_rebuild_index"
+        android:title="@string/menu_rebuild_index"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_settings"
         android:title="@string/menu_settings"
         app:showAsAction="never" />

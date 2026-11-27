@@ -63,6 +63,11 @@ class FoldersViewModel(
         repository.refresh()
     }
 
+    /** SD4：文件夹页溢出菜单的「重建索引」——清空扫卡索引后强制一次全量重扫 */
+    fun rebuildIndex() {
+        repository.rebuildIndex()
+    }
+
     fun onResume() {
         repository.onResumeCheck()
     }

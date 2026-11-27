@@ -169,4 +169,12 @@
     <string name="settings_show_hidden">显示隐藏的文件夹</string>
     <string name="settings_hidden_hint">长按任意文件夹可进入多选，批量隐藏、置顶或整个删除；隐藏后默认不出现，打开上面的开关就能看到。</string>
     <string name="settings_hidden_count">已隐藏 %1$d 个文件夹</string>
+
+    <!-- SD4：扫描进度与重建索引 -->
+    <string name="folder_scanning">正在扫描 %1$s · 已发现 %2$d 个文件夹</string>
+    <string name="menu_rebuild_index">重建索引</string>
+    <string name="rebuild_index_title">重建索引？</string>
+    <string name="rebuild_index_message">会清掉现有的扫卡索引，立刻完整重扫一遍 SD 卡（约 20 秒）。卡上的文件不会被改动。</string>
+    <string name="rebuild_index_confirm">重建</string>
+    <string name="rebuild_index_started">已开始重建索引</string>
 </resources>

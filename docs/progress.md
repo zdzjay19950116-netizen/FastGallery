@@ -976,3 +976,31 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 
 ### 下一步（已定）
 用户选定 **B → A**：下一轮先做 **SD4**（渐进发布 + 增量 + IO 配额），SD3 后置。跳级代价：SD4 要自己建 `dir_index` / `media_index` 两张表（详见 `docs/reports/SD2-交接.md` §8.2）。SD4 的 A/B 基线（18.4–19.0 s / 324 ms / 39 ms / 322 ms / 106.8 MB / 60 例）见 §8.5。
+
+## SD4 增量扫描 + 渐进发布 + IO 配额（2026-11-27，版本 0.11.3-sd4inc / versionCode 14）
+
+### 判断
+计划书 §4.4 六件事全部落地，**T1（二次冷启动 ≤5 s）与 T3（新增 100 张 ≤2 s）都达标**：803–826 ms / 1,022–1,031 ms。首次全盘扫描和掉帧 A/B **这轮没拿到可信数字**——不是代码慢，是设备在这轮中途文件级 IO 退化了 50 倍（见"环境异常"）。
+
+### 做法
+- 自建两张表（跳级代价）：`dir_index`（卷+相对目录 → `mtime/fileCount/dirCount/scannedAt`）、`media_index`（卷+绝对路径 → `size/modified/isVideo/durationMs/mime/thumbUri`）+ `idx_media_folder(volumeId, folderPath, modified, path)`（留给 SD3 的键集分页）。`GalleryDatabase` 升 v4，`MIGRATION_3_4` 建表。
+- `DirectScanner` 重写成"**不碰数据库**"的 suspend 扫描器：`FULL` / `INCREMENTAL`（目录指纹全等就整目录跳过）/ `pruneTo`（只走"变了的目录 + 祖先链"，其余子树整棵从索引铺回来，一次 readdir 都不做）。`verifyFast` 在 10 分钟窗口内只 stat 目录（1536 个 = 13 ms）。
+- `CardIo` 配额：`scan1 / thumb2 / cover2 / prefetch1` + 外部总闸 4，`CardIo.peak` 打点；缩略图/封面都接上了。
+- `FolderRepository`：`refreshAll(forceFull)` 只在扫完整后才 `touch(lastScanAt)`；`persistScanIndex` 单事务先删后插（500/1000 分块）；`onScanTick` 200 ms 进度 + 500 ms 覆盖层渐进发布；`rebuildIndex` 入口在文件夹页溢出菜单（二次确认）；删目录/拔卡同步清索引；中途被打断（`aborted`）**不落库**（半份索引会让 `verifyFast` 误判"卡没动"）。
+- 聚合：`FolderAggregator.aggregate` 改**单遍 top4**，与旧实现逐字段一致（新增随机语料对照测试）。
+- UI：文件夹页新增 2 dp 进度条 + "正在扫描 · 已发现 N 个文件夹"；`renderRows` 用分组引用相等守卫，避免只改进度时重建 1500 行。
+
+### 数字（同机同语料）
+- 二次冷启动（窗口内、卡没动）：`scan.total` **803 / 826 ms**（`fast=true`，`scan.fast` 13 ms）；基线 18.4–19.0 s → **T1 达标**。
+- 新增 100 张后：`scan.total` **1,022 / 1,031 ms**（`fast=false`，`walkMs` 164/168、`skippedDirs=1535`、`reusedFiles=20`、`sniffed=101`、`scan.index` 15 ms 只写 1 个目录）→ **T3 达标**。
+- `CardIo` 峰值 **inFlight=2**；PSS **92.6 MB**（SD2 106.8 MB）；单测 **75 例 / 0 失败**。
+
+### 环境异常（下轮开工先复测）
+19:30 之后这台机的卡**文件内容读从 0.4 ms 退化到 ~20 ms**（100 次 `cat` 一张 2.8 KB jpg：2.1–2.25 s；`ls -R DCIM` 44,810 条目 14.3 s，SD1 时是 6.6 s），而目录 stat 仍快（1534 个目录 0.32 s）。后果：40k 文件的首扫要十几分钟，`s1` 420 s 只走完 134 个目录。同期 MediaProvider 在重建卡索引（每秒上千行 insert），我们的 300 ms 防抖每 ~1 s 重扫一次内置卷并发布，界面持续重建、`InputDispatcher` 报 `not responsive`、`gfxinfo` 记 0 帧。**所以首扫与掉帧本轮只能记欠账**；掉帧另有一条"非同手势"数据（20 上+20 下、260 ms）3.15/3.45/3.74%，与基线 0.56/0.81% 不可比。
+
+### 两个必须记住的结论
+1. **`THREAD_PRIORITY_BACKGROUND` 不能用于扫卡**：Android 把它归进后台 cgroup（≈5% CPU），全盘扫描从 18 s 掉到"3 s 一个目录"，已撤回（代码留注释）。
+2. **SD2 的"卡卷 MediaStore 第三方不可见"要修正**：系统重建卡索引后，`ms.query volume=8348-141F rows=40015`、`scan.quick entries=40035 ms=1710` —— 之前的 0 行是"卡还没入库"。**SD3 应把快源重新纳入设计。**
+
+### 收尾状态
+单测 `cases=75 / failed=0`；APK 27.24 MB，SHA-256 `88FFD11BB18029497B29D21DEA14FF8C1CC617B87DC8E3E953E59F192BB81EB8`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd1\`，交接 `docs/reports/SD4-交接.md`。代码未提交、未打 tag `sd4-inc`。欠账：首扫 A/B、同手势掉帧、`s2`（超窗增量）、真实插拔卡。

@@ -7,10 +7,13 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 
 /**
  * 卡上直扫的过滤规则（§5.5）。DirectScanner 不依赖 Android API，纯 JVM 就能测，
  * 这样在没插卡的情况下也能验证 .nomedia / 隐藏目录 / Android-data / 0 字节 / 魔数这些坑。
+ *
+ * SD4 起 `scan` 变成 suspend（内部有 yield / 进度回吐），单测统一用 runBlocking 包一层。
  */
 class DirectScannerTest {
 
@@ -60,7 +63,7 @@ class DirectScannerTest {
         image(camera, "empty.jpg", ByteArray(0))
         File(camera, "fake.jpg").writeText("this is definitely not a jpeg")
 
-        val result = DirectScanner().scan(volume())
+        val result = runBlocking { DirectScanner().scan(volume()) }.entries
 
         assertEquals(setOf("DCIM/Camera/a.jpg", "Pictures/b.png"), result.map(::relative).toSet())
         assertEquals(setOf("DCIM/Camera", "Pictures"), result.map { it.folderPath }.toSet())
@@ -81,7 +84,7 @@ class DirectScannerTest {
         }
         image(shallow, "ok.jpg")
 
-        val result = DirectScanner().scan(volume())
+        val result = runBlocking { DirectScanner().scan(volume()) }.entries
         assertEquals(listOf("ok.jpg"), result.map { File(it.ref).name })
     }
 
@@ -90,7 +93,9 @@ class DirectScannerTest {
         image(File(root, "DCIM/Camera"), "a.jpg")
         image(File(root, "DCIM/Camera"), "b.jpg")
 
-        val result = DirectScanner().scan(volume(), shouldStop = { true })
+        val result = runBlocking {
+            DirectScanner().scan(volume(), shouldStop = { true })
+        }.entries
         assertTrue(result.isEmpty())
     }
 
