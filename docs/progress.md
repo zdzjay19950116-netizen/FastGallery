@@ -1036,3 +1036,36 @@ SD1 表里 T1=149,523 ms 是 40 次滑动循环本身的耗时（40×3.7 s），
 
 ### 收尾状态
 APK 27.26 MB，SHA-256 `9F482A7B65148ECBFF40EA010AA0C367B282098C9134A9AF3AE6A13C837FAAFC`，已装机（vc 14）。证据 `F:\AndroidDev\logs\sd3\`，交接 `docs/reports/SD3-交接.md`。欠账：首扫与掉帧（卡仍是退化态，`cat` 100 次 2.14 s）、DB 体积（release 无法 `run-as`）、`scanFolder` 兜底真机用例、大批量删除端到端。下一步按计划进 SD5（缩略图落盘）/ SD6（封面落盘），两者现在都可以直接从索引行取 `ref` / `thumbUri`，不要再扫目录。
+
+## SD5 缩略图快路径 + 两段式（2026-11-27，版本 0.11.5-sd5thumb / versionCode 14）
+
+### 判断
+计划书 §4.5 的主链路已经跑通：`①thumbUri → ②EXIF 内嵌 → ③ImageDecoder → ④BitmapFactory` 四级顺序落在 `ThumbSource`，**phase1 走 EXIF 内嵌缩略图，纯解码 8 ms（目标 <25 ms，达标）**；phase1 铺满 8 格首屏 **172 / 177 / 191 / 201 ms**（一次冷 L2 一份新目录，中位数 ≈184 ms，远低于 1.0 s，但本机是横屏平板 4 列、首屏只有 8 格而不是验收里的 35 格）；热 L2 **324 / 346 ms**（8 格 7 格有图，唯一空格是 ROM 解不出来的 10bit AVIF）。phase2（列宽精解）在本语料上一律退到 ③：内嵌缩略图短边 240，`240*3=720 < 498*2=996`，按计划书"短边 ≥ target/1.5"被拒，所以 **exact 段 decodeMs 86 ms、总耗时 431 ms**（`exactGate` 1 并发串行）。
+
+### 做法
+- 新建 `image/ThumbSource.kt`：`decode(request, targetPx)` 里顺序固定 ①②③④，视频 `thumbUri` 失败后退 `VideoFrames.cover`；`acceptsEmbedded()` / `looksLikeJpeg()` 做成 companion 纯函数（可单测）。
+- `ThumbKeys` 加 `Phase(EXACT/SMALL)` 维度，`EXACT` 键与 P3 老格式逐字节一致（老 L2 不废）；`ThumbDiskCache` 300MB → **512MB**，加 `pinned`（保留集，trim 跳过）+ `entryCount()`。
+- `ThumbnailLoader` 两套 L1（精解 64MB / 小图 16MB）+ 两套 L2（`cache/thumbs` 512MB / `cache/thumbs_small` 30MB）；`loadSmall/prefetchSmall/new setPinnedFolder(≤200)`；线程道 primary4 / removable2 / small2 / exact1 / prefetch1，另加 `exactGate`、`videoGate` 各 1 并发；`thumb.decode` 每张都打（`ms` 含排队、`decodeMs` 纯解码），`thumb.path` 每 25 次汇总路径占比。
+- `GridAdapter`：`bind` 改两段式（先 `loadSmall` 铺格 → `delay(150ms)` → 停手才 `loadExact` 换图），`prefetchAround` 跳过视频，新增 `warmAround`（进目录预热前 2 屏 phase1）。
+- `GridActivity`：首屏落地时 `warmAround` + `pinVisibleWindow`；`onDestroy` 打 `thumb.stats`。
+
+### 数字（Lenovo TB128FU / Android 13，2000×1200，4 列 `cellPx=498`，release 包）
+- 冷 L2 首屏：`thumb.firstOnScreen` **172 / 177 / 191 / 201 ms**（cells=8）；探针复核 221 ms、`shown=8 wrongTag=0`。
+- phase1（px=160）：`decodeMs` **avg 7–9 ms / median 8 / p90 12–14**；`ms`（含等 `CardIo` 牌）avg 87–97 ms；路径 100% `exif`。
+- phase2（px=498）：`decodeMs` **86 ms**（median 85 / p90 88），路径 100% `imageDecoder`（内嵌图被"太糊"规则拒掉）；`ms` avg 431–441 ms（单并发串行）。
+- 热 L2（冷启后再进同一目录）：**324 / 346 ms**，`decode` 条数 0（`l2hit` 命中），`shown=7/8`。
+- L2 体积：`l2Kb=1408 / l2Files=374`，`smallKb=599 / smallFiles=358` —— 距 512MB / 30MB 上限极远。
+- PSS：首屏进目录 **185 MB**、热 L2 **161 MB**（≤200 MB）；但"翻到格式区连翻 10 屏"后 **305 MB**（超预算，见欠账）。
+- 9 类格式：**8 类正常**（jpg/png/webp/静态 webp/gif/apng/anim-webp/8bit avif），`bitmapFactory` 兜底被用到 2 次；**`static_avif_10bpc.avif` 两段都是 `thumb.fail`**（ImageDecoder 与 BitmapFactory 都返回 null），网格上就是一格白底。
+- 单测 **90 例 / 0 失败**（新增 `ThumbPhaseTest` 5 例）。
+
+### 坑
+1. 本 ROM 无 root、release 包不能 `run-as`，`cache/thumbs*` 删不掉；`pm clear --cache-only` 会让 adb 进程卡死 5 分钟以上（已强杀）。冷 L2 只能靠"同一批文件复制到新路径"（路径进键 → 天然全 miss），本轮造了 `SD5C/D/E/F/G`。
+2. `am start -n .../.ui.grid.GridActivity --es folder_path ...` 直接被拒：GridActivity 没导出（`SecurityException: not exported from uid`），只能回退到点文件夹列表。
+3. 文件夹列表会记住上次滚动位置且有 1500+ 行，12 屏快扫回不到顶 → 改成**先 60 次快速下扫回顶**再逐屏找；另外 `SD5_FMT` 这种"只有 avif/heic/gif"的目录在列表里根本不显示，格式样本只能并进 `SD5` 验证。
+4. 热 L2 时格子常在 `trackFirstScreen` 注册之前就贴好图，Adapter 那条回调链路等不到 → 另加 `probeFirstScreenFill` 直接看子 View 的 drawable/tag（`thumb.firstOnScreen` 同时带 `shown/wrongTag`）。
+5. `Lg.w` 在 release 静默，解码失败看不见 → 新增 `thumb.fail` 打点（带文件名与路径），一眼看出是哪个文件白块。
+6. Gradle 守护进程连续 OOM 崩（`hs_err` 是 native malloc 失败）：本机提交内存只剩几百 MB 时，`-Xmx3g/2g` 都起不来，最后用 `-Xmx1g -Dorg.gradle.workers.max=1 --no-parallel` 才过。
+
+### 收尾状态
+APK 27.4 MB，SHA-256 `200873675B0636D271FA657A7A84B8A35E9FE75A7006618C4CA714AC443ADB29`，已装机（vc 14 / `0.11.5-sd5thumb`）。证据 `F:\AndroidDev\logs\sd5j_cold`、`sd5j_warm`、`sd5j_fmt`（另有 `sd5f`/`sd5g1-3` 中间轮）。交接 `docs/reports/SD5-交接.md`。欠亏：①10bit AVIF 白块（要不要加"无法解码"占位**待拍板**）；②翻屏后 PSS 305 MB 超 200 MB；③计划书"1 万张目录首屏 35 格"在本机（4 列 8 格）量不出 35 格，需要换手机或改验收口径；④换列数不串键没在真机上验（单测只验键不相等）。下一步按计划进 SD6（封面聚合）。

@@ -17,7 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** SD5：phase1 铺上去之后等这么久没再滚，才发 phase2 精解（计划书 §4.5 第 4 条"停手 150ms"） */
+private const val PHASE2_IDLE_MS = 150L
 
 /**
  * 网格适配器。三条硬规矩（§6.4 / §18.1）：
@@ -52,6 +56,14 @@ class GridAdapter(
     private var firstScreenStartMs = 0L
     private var firstScreenLogged = false
 
+    /**
+     * SD5：每格"真的贴上图"的时刻。
+     * 为什么需要它：L2 全命中的时候，格子往往在 `trackFirstScreen` 的 post 回调之前就贴好了图，
+     * 只靠"之后发生的 noteThumbShown"永远等不到，`thumb.firstOnScreen` 就不打了 —— 冷 L2 有数据、
+     * 热 L2（验收要求 ≤150ms 的那条）反而没有数据。这里记一份"已贴图"，注册首屏时先把它们算进去。
+     */
+    private val shownAtMs = HashMap<String, Long>()
+
     /** GridActivity 首屏数据落地、且列表已布局后调一次 */
     fun trackFirstScreen(first: Int, last: Int, sinceMs: Long) {
         if (!Perf.enabled || firstScreenRefs != null) return
@@ -61,20 +73,34 @@ class GridAdapter(
         firstScreenRefs = refs
         firstScreenFilled.clear()
         firstScreenStartMs = sinceMs
+        // 已经贴好图的格子直接算"已铺满"（否则热 L2 这条链路永远打不出点）
+        refs.forEach { ref ->
+            val at = shownAtMs[ref]
+            if (at != null && at >= sinceMs) firstScreenFilled.add(ref)
+        }
+        Perf.mark("thumb.track", "cells" to refs.size, "filled" to firstScreenFilled.size)
+        if (firstScreenFilled.size >= refs.size) logFirstScreenMs(refs.size)
     }
 
-    private fun noteThumbShown(ref: String) {
-        val refs = firstScreenRefs ?: return
-        if (firstScreenLogged || ref !in refs) return
-        firstScreenFilled.add(ref)
-        if (firstScreenFilled.size < refs.size) return
+    private fun logFirstScreenMs(cells: Int) {
+        if (firstScreenLogged) return
         firstScreenLogged = true
         Perf.mark(
             "thumb.firstOnScreen",
             "ms" to (SystemClock.elapsedRealtime() - firstScreenStartMs),
-            "cells" to refs.size,
+            "cells" to cells,
             "cellPx" to cellPx,
         )
+    }
+
+    private fun noteThumbShown(ref: String) {
+        if (!Perf.enabled) return
+        shownAtMs[ref] = SystemClock.elapsedRealtime()
+        val refs = firstScreenRefs ?: return
+        if (firstScreenLogged || ref !in refs) return
+        firstScreenFilled.add(ref)
+        if (firstScreenFilled.size < refs.size) return
+        logFirstScreenMs(refs.size)
     }
 
     fun item(position: Int): MediaItem = items[position]
@@ -213,6 +239,8 @@ class GridAdapter(
      *
      * R2：`direction` > 0 表示刚才是往下滚（往位置大的方向），沿这个方向多取一屏、背面维持一屏；
      * 传 0（默认）时与 R1 完全相同。
+     *
+     * SD5：**视频不预取**（计划书 §4.5 第 5 条：抽帧只给可见格），图片请求带上 thumbUri。
      */
     fun prefetchAround(firstVisible: Int, lastVisible: Int, spanCount: Int, direction: Int = 0) {
         if (items.isEmpty() || cellPx <= 0) return
@@ -226,17 +254,48 @@ class GridAdapter(
         val requests = ArrayList<ThumbRequest>(to - from + 1)
         for (index in from..to) {
             val item = items[index]
-            requests.add(
-                ThumbRequest(
-                    ref = item.ref,
-                    modified = item.modified,
-                    isRemovable = item.isRemovable,
-                    isVideo = item.isVideo,
-                ),
-            )
+            if (item.isVideo) continue
+            requests.add(item.toThumbRequest())
         }
         loader.prefetch(requests, cellPx)
     }
+
+    /**
+     * SD5：进目录后预热前 [screens] 屏的 phase1（小图、2 并发）。
+     * 优先级高于普通预取、低于可见项；预热出来的小图直接进 L1/L2，可见格绑定时就是命中。
+     */
+    fun warmAround(firstVisible: Int, lastVisible: Int, spanCount: Int, screens: Int = 2) {
+        if (items.isEmpty() || cellPx <= 0) return
+        val visibleCount = (lastVisible - firstVisible + 1).coerceAtLeast(1)
+        val rows = (visibleCount + spanCount - 1) / spanCount
+        val from = firstVisible.coerceIn(0, items.size - 1)
+        val to = (lastVisible + rows * spanCount * (screens - 1)).coerceAtMost(items.size - 1)
+        if (to < from) return
+        val requests = ArrayList<ThumbRequest>(to - from + 1)
+        for (index in from..to) {
+            val item = items[index]
+            if (item.isVideo) continue
+            requests.add(item.toThumbRequest())
+        }
+        loader.prefetchSmall(requests)
+    }
+
+    /** SD5：从 [from] 起最多 [count] 条做成请求（给"把当前目录钉在 L2"用） */
+    fun requestsFrom(from: Int, count: Int): List<ThumbRequest> {
+        if (items.isEmpty() || count <= 0) return emptyList()
+        val start = from.coerceIn(0, items.size - 1)
+        val end = (start + count - 1).coerceAtMost(items.size - 1)
+        return (start..end).map { items[it].toThumbRequest() }
+    }
+
+    private fun MediaItem.toThumbRequest(): ThumbRequest = ThumbRequest(
+        ref = ref,
+        modified = modified,
+        isRemovable = isRemovable,
+        isVideo = isVideo,
+        thumbUri = thumbUri,
+        name = name,
+    )
 
     fun cancel() {
         scope.cancel()
@@ -306,18 +365,24 @@ class GridAdapter(
 
             if (fastScrolling || cellPx <= 0) return
 
+            // SD5 两段式：同一个格子、同一个 ImageView，先铺 160px 小图，停手后换列宽精解图。
+            // 不加新控件、不改布局，tag 校验照旧 —— 复用后旧请求回来照样覆盖不了新图。
+            val request = item.toThumbRequest()
             job = scope.launch {
-                val bitmap = loader.load(
-                    ThumbRequest(
-                        ref = item.ref,
-                        modified = item.modified,
-                        isRemovable = item.isRemovable,
-                        isVideo = item.isVideo,
-                    ),
-                    cellPx,
-                )
-                if (binding.image.tag == item.ref && bitmap != null) {
-                    binding.image.setImageBitmap(bitmap)
+                val small = loader.loadSmall(request)
+                if (binding.image.tag != item.ref) return@launch
+                if (small != null) {
+                    binding.image.setImageBitmap(small)
+                    if (Perf.enabled) noteThumbShown(item.ref)
+                }
+
+                // phase2 只在"停手"时才发：滚动中把这一格交给停手后的重绑（不在这里排队）
+                delay(PHASE2_IDLE_MS)
+                if (fastScrolling) return@launch
+                val exact = loader.loadExact(request, cellPx)
+                if (binding.image.tag == item.ref && exact != null) {
+                    binding.image.setImageBitmap(exact)
+                    // 首屏只管"格子有没有图"：L2 命中时 small 可能早被淘汰、只有 exact 在，也算铺满
                     if (Perf.enabled) noteThumbShown(item.ref)
                 }
             }

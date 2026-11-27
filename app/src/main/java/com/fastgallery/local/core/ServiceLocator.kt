@@ -20,6 +20,7 @@ import com.fastgallery.local.delete.TrashStore
 import com.fastgallery.local.image.AnimatedBadges
 import com.fastgallery.local.image.AnimatedSource
 import com.fastgallery.local.image.CoverLoader
+import com.fastgallery.local.image.ThumbSource
 import com.fastgallery.local.image.ThumbnailLoader
 
 /**
@@ -60,8 +61,13 @@ object ServiceLocator {
 
     val coverLoader: CoverLoader by lazy { CoverLoader(appContext, cardIo) }
 
-    /** P3：网格缩略图三级缓存。全 App 共用一个，跨目录复用命中率才高 */
-    val thumbnailLoader: ThumbnailLoader by lazy { ThumbnailLoader(appContext, cardIo = cardIo) }
+    /** SD5：解码顺序（①系统缩略图 ②JPEG 内嵌 ③ImageDecoder ④BitmapFactory）只在这里建一次 */
+    val thumbSource: ThumbSource by lazy { ThumbSource(appContext) }
+
+    /** P3：网格缩略图三级缓存。全 App 共用一个，跨目录复用命中率才高（SD5 起两段式 + 小图缓存） */
+    val thumbnailLoader: ThumbnailLoader by lazy {
+        ThumbnailLoader(appContext, cardIo = cardIo, thumbSource = thumbSource)
+    }
 
     /** P6：私有回收站（元数据在 Room，文件在 filesDir/trash） */
     private val trashStore: TrashStore by lazy {

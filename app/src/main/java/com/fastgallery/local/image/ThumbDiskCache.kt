@@ -13,7 +13,11 @@ import java.io.FileOutputStream
  * 只有"已经解码、尺寸正好是列宽"的成品文件，才能让第二次启动是毫秒级。
  *
  * 一律落在内置存储，绝不写 SD 卡（卡上随机写几 MB/s，写缓存会把浏览拖垮）。
- * 容量 300MB，LRU 淘汰，进程内维护访问顺序；首次使用扫一遍目录建立索引。
+ * 容量 512MB（SD5 从 300MB 上调；phase1 的小图放在 `cacheDir/thumbs_small`，单独 30MB），
+ * LRU 淘汰，进程内维护访问顺序；首次使用扫一遍目录建立索引。
+ *
+ * SD5 新增 [setPinned]：当前目录的前若干张钉住，trim 时跳过 —— 不然 4 万张的库里
+ * "刚看过的这一屏"永远是最旧的一条，翻回去就得重解。
  */
 class ThumbDiskCache(
     private val dir: File,
@@ -26,6 +30,9 @@ class ThumbDiskCache(
     private val entries = LinkedHashMap<String, Long>(64, 0.75f, true)
     private var totalBytes = 0L
     private var indexed = false
+
+    /** 钉住的文件名（当前目录前若干张）；trim 跳过它们，但总量仍受 [maxBytes] 约束 */
+    private val pinned = HashSet<String>()
 
     /** 命中返回位图，未命中返回 null（调用方继续走解码链） */
     fun read(name: String): Bitmap? {
@@ -81,10 +88,30 @@ class ThumbDiskCache(
 
     fun sizeBytes(): Long = synchronized(lock) { totalBytes }
 
+    fun entryCount(): Int = synchronized(lock) {
+        ensureIndexLocked()
+        entries.size
+    }
+
+    /**
+     * SD5：钉住一批文件（当前目录前 200 条的精解图）。trim 时跳过，别的条目照常按 LRU 淘汰。
+     *
+     * 只改淘汰顺序，**不改容量上限**：切目录时用新集合整体替换，旧的自然回收。
+     */
+    fun setPinned(names: Collection<String>) {
+        synchronized(lock) {
+            pinned.clear()
+            pinned.addAll(names)
+        }
+    }
+
+    fun pinnedCount(): Int = synchronized(lock) { pinned.size }
+
     fun clear() {
         synchronized(lock) {
             dir.listFiles()?.forEach { runCatching { it.delete() } }
             entries.clear()
+            pinned.clear()
             totalBytes = 0L
             indexed = true
             Lg.i("thumb l2 cleared")
@@ -109,22 +136,24 @@ class ThumbDiskCache(
         Lg.i("P3Perf thumbL2 index files=${entries.size} sizeMb=${totalBytes / 1024 / 1024}")
     }
 
-    /** 超限先削到 90%，避免每次写入都触发淘汰 */
+    /** 超限先削到 90%，避免每次写入都触发淘汰；钉住的条目跳过（但迭代器仍会走完，不会死循环） */
     private fun trimLocked() {
         if (totalBytes <= maxBytes) return
         val target = (maxBytes * TRIM_RATIO).toLong()
         val iterator = entries.entries.iterator()
         while (totalBytes > target && iterator.hasNext()) {
             val entry = iterator.next()
+            if (entry.key in pinned) continue
             runCatching { File(dir, entry.key).delete() }
             totalBytes -= entry.value
             iterator.remove()
         }
-        Lg.i("P3Perf thumbL2 trim files=${entries.size} sizeMb=${totalBytes / 1024 / 1024}")
+        Lg.i("P3Perf thumbL2 trim files=${entries.size} sizeMb=${totalBytes / 1024 / 1024} pinned=${pinned.size}")
     }
 
     companion object {
-        const val DEFAULT_MAX_BYTES = 300L * 1024 * 1024
+        /** SD5：300MB → 512MB（3 万张 × 2 档尺寸里，列宽精解那一档要留得下更多） */
+        const val DEFAULT_MAX_BYTES = 512L * 1024 * 1024
         private const val QUALITY = 80
         private const val TRIM_RATIO = 0.9
         private const val SUFFIX_TMP = ".tmp"

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
+import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -36,6 +37,7 @@ import com.fastgallery.local.delete.DeleteFailureReason
 import com.fastgallery.local.delete.DeleteItem
 import com.fastgallery.local.delete.DeleteMode
 import com.fastgallery.local.delete.DeleteOutcome
+import com.fastgallery.local.image.ThumbnailLoader
 import com.fastgallery.local.media.VideoLauncher
 import com.fastgallery.local.ui.common.tintDangerPositive
 import com.fastgallery.local.ui.trash.TrashActivity
@@ -197,6 +199,8 @@ class GridActivity : AppCompatActivity() {
                     val range = visibleRange()
                     adapter.notifyRangeChanged(range.first, range.second)
                     adapter.prefetchAround(range.first, range.second, spanCount, lastScrollDirection)
+                    // SD5：停手后把当前窗口的前 200 条钉在 L2，翻回去不再重解
+                    pinVisibleWindow()
                 }
             }
 
@@ -312,7 +316,10 @@ class GridActivity : AppCompatActivity() {
         idleJob?.cancel()
         binding.recycler.removeOnScrollListener(scrollListener)
         adapter.cancel()
-        Lg.i(ServiceLocator.thumbnailLoader.statsLine())
+        val stats = ServiceLocator.thumbnailLoader.statsLine()
+        Lg.i(stats)
+        // SD5：release 包 Lg.i 是静默的（SD3 §4.1），验收要的缓存体积/命中率/路径占比走 Perf
+        if (Perf.enabled) Perf.mark("thumb.stats", "detail" to stats)
         super.onDestroy()
     }
 
@@ -326,7 +333,12 @@ class GridActivity : AppCompatActivity() {
         }
 
         // SD1：第一页刚落地时记下可见范围，等它们全部铺满就打 thumb.firstOnScreen
-        if (known == 0 && adapter.itemCount > 0) trackFirstScreenWhenLaidOut()
+        if (known == 0 && adapter.itemCount > 0) {
+            trackFirstScreenWhenLaidOut()
+            probeFirstScreenFill(gridOpenAtMs)
+            // SD5：进目录预热前 2 屏 phase1（2 并发），可见格绑定时就是命中
+            warmFirstScreensWhenLaidOut()
+        }
 
         if (pendingScrollPosition >= 0) {
             if (adapter.itemCount > pendingScrollPosition) {
@@ -772,6 +784,96 @@ class GridActivity : AppCompatActivity() {
                 trackFirstScreenWhenLaidOut(attempt + 1)
             }
         }
+    }
+
+    /**
+     * SD5：等列表真正布局出来后，对可见的这两屏发 phase1（≤160px、2 并发）。
+     *
+     * 和 `trackFirstScreenWhenLaidOut` 分开：那个是 Perf 关掉就什么都不做的打点，
+     * 预热是产品行为，release 包也不能跳过。
+     */
+    private fun warmFirstScreensWhenLaidOut(attempt: Int = 0) {
+        binding.recycler.post {
+            if (binding.recycler.childCount > 0) {
+                val range = visibleRange()
+                adapter.warmAround(range.first, range.second, spanCount, screens = 2)
+                pinVisibleWindow()
+            } else if (attempt < TRACK_FIRST_SCREEN_RETRY) {
+                warmFirstScreensWhenLaidOut(attempt + 1)
+            }
+        }
+    }
+
+    /**
+     * SD5：首屏"真的贴满图"的独立探针（不依赖 Adapter 内部回调）。
+     *
+     * 为什么另开一个：热 L2 时格子常在 `trackFirstScreen` 注册之前就贴好了，
+     * Adapter 那条链路等不到回调、`thumb.firstOnScreen` 就静默了。这里每 60ms 直接看
+     * RecyclerView 的子 View：tag 对得上、而且真挂上 drawable，才算这一格有图。
+     * 纯打点，`Perf` 关掉就什么都不做，不碰布局、不碰请求。
+     */
+    private fun probeFirstScreenFill(sinceMs: Long) {
+        if (!Perf.enabled) return
+        val deadline = SystemClock.elapsedRealtime() + 3000
+        var lastShown = -1
+        var stalled = 0
+        val tick = object : Runnable {
+            override fun run() {
+                val first = layoutManager.findFirstVisibleItemPosition()
+                val last = layoutManager.findLastVisibleItemPosition()
+                if (first == RecyclerView.NO_POSITION || last < first) {
+                    binding.recycler.postDelayed(this, 60)
+                    return
+                }
+                var cells = 0
+                var shown = 0
+                var wrongTag = 0
+                for (i in 0 until binding.recycler.childCount) {
+                    val child = binding.recycler.getChildAt(i)
+                    val pos = binding.recycler.getChildAdapterPosition(child)
+                    if (pos < first || pos > last) continue
+                    cells++
+                    val image = child.findViewById<ImageView>(R.id.image)
+                    val item = adapter.itemOrNull(pos) ?: continue
+                    val has = image?.drawable != null
+                    when {
+                        has && image?.tag == item.ref -> shown++
+                        has -> wrongTag++
+                    }
+                }
+                val now = SystemClock.elapsedRealtime()
+                // "铺满"的定义：可见格全都有图。但只要库里有解不出来的文件（如 10bit AVIF），
+                // 就永远等不到 100%，所以再加一条"180ms 没新增就视为到顶"，
+                // 否则 ms 会被 3s 超时吃掉，不再代表"首屏铺图时间"。
+                stalled = if (shown == lastShown) stalled + 1 else 0
+                lastShown = shown
+                val full = cells > 0 && shown >= cells
+                val settled = cells > 0 && shown > 0 && stalled >= 3
+                if (full || settled || now >= deadline) {
+                    Perf.mark(
+                        "thumb.firstOnScreen",
+                        "ms" to (now - sinceMs),
+                        "cells" to cells,
+                        "shown" to shown,
+                        "wrongTag" to wrongTag,
+                        "cellPx" to adapter.cellPx,
+                    )
+                } else {
+                    binding.recycler.postDelayed(this, 60)
+                }
+            }
+        }
+        binding.recycler.post(tick)
+    }
+
+    /** SD5：把当前窗口起的前 200 条（精解图）钉在 L2，避免"刚看过的一屏被 LRU 先淘汰" */
+    private fun pinVisibleWindow() {
+        if (adapter.itemCount == 0 || adapter.cellPx <= 0) return
+        val first = layoutManager.findFirstVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION) return
+        val requests = adapter.requestsFrom(first, ThumbnailLoader.MAX_PINNED)
+        if (requests.isEmpty()) return
+        ServiceLocator.thumbnailLoader.setPinnedFolder(requests, adapter.cellPx)
     }
 
     /** 副标题：有视频且开关打开时是"x 张 · y 视频"，否则保持原来的"x 张" */
